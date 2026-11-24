@@ -549,6 +549,13 @@ def init_tabelas():
             c.execute("UPDATE regear_itens i SET conf_estado='pendente' FROM regear_pedidos p "
                       "WHERE p.id = i.pedido_id AND i.tipo = 'build' AND i.morte_id IS NULL "
                       "AND p.status IN ('montando', 'recusado', 'enviado', 'aprovado')")
+        # "Voltar pro baú sem ticket" (site, 24/11/2026): pedido pago cujo ticket
+        # foi apagado volta pra aprovado com esta marca. O site também cria a
+        # coluna (quem subir primeiro cria).
+        c.execute("SELECT 1 FROM information_schema.columns WHERE table_name='regear_pedidos' "
+                  "AND column_name='sem_ticket'")
+        if not c.fetchone():
+            c.execute('ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS sem_ticket BOOLEAN DEFAULT FALSE')
         # Digitadas que ficaram sem conferir antes de 19/11 à noite (só a build do
         # site era conferida): agora a arma digitada também vale.
         c.execute("UPDATE regear_itens SET conf_estado='pendente' WHERE conf_estado='sem_arma' "
@@ -702,10 +709,14 @@ def cancelar_por_canal(channel_id):
 
 
 def pedidos_em_aberto():
-    """[(id, channel_id, ticket_aberto)] dos pedidos que ainda não foram pagos."""
+    """[(id, channel_id, ticket_aberto)] dos pedidos que ainda não foram pagos.
+
+    Fora os devolvidos pelo site SEM ticket (sem_ticket, 24/11): o ticket deles
+    foi apagado de propósito — cancelar desfaria o "Voltar pro baú"."""
     return _q("SELECT p.id, p.channel_id, EXISTS (SELECT 1 FROM tickets t WHERE t.channel_id = p.channel_id "
               "AND t.status = 'open') FROM regear_pedidos p "
-              "WHERE p.status IN ('montando','enviado','recusado','aprovado')", fetch='all') or []
+              "WHERE p.status IN ('montando','enviado','recusado','aprovado') "
+              "AND NOT COALESCE(p.sem_ticket, FALSE)", fetch='all') or []
 
 
 def orfaos(pedidos, canal_existe):
@@ -1153,6 +1164,21 @@ async def avisar_pago(channel, guild, pedido, quem):
     # Pago fecha o ticket sozinho (liderança, 17/11): sem esperar o player.
     from tickets import arquivar_ticket
     await arquivar_ticket(channel, guild)
+
+
+async def avisar_pago_sem_ticket(guild, pedido, quem):
+    """Pago no site de um pedido cujo ticket não existe mais (devolvido sem
+    ticket, 24/11): o aviso que iria no ticket vai pro canal de logs, e o
+    player recebe a DM como sempre."""
+    await atualizar_lista(guild)
+    membro = guild.get_member(int(pedido['discord_id'])) if str(pedido['discord_id']).isdigit() else None
+    if membro:
+        try:
+            await membro.send('💰 Seu regear foi pago e está ' + LOCAL_BAU + '.')
+        except Exception:
+            pass   # DM fechada: fica o registro no canal de logs
+    await log_channel(guild, f'💰 Regear #{pedido["id"]} de **{pedido["username"]}** pago por **{quem}** '
+                             '(sem ticket: o ticket tinha sido apagado).')
 
 
 # ── Telas temporárias (só quem clicou vê) ─────────────────────────────────────
@@ -1740,7 +1766,14 @@ class RegearCog(commands.Cog):
         for pedido in pedidos:
             canal = self.bot.get_channel(int(pedido['channel_id']))                 if str(pedido['channel_id']).isdigit() else None
             if canal is None:
-                print(f'[regear] pedido #{pedido["id"]} pago no site, mas o ticket não existe mais')
+                # Ticket apagado (pedido devolvido sem ticket): avisa no canal de
+                # logs e por DM. Antes só ia pro print e ninguém ficava sabendo.
+                print(f'[regear] pedido #{pedido["id"]} pago no site, sem ticket: aviso no canal de logs')
+                for g in self.bot.guilds:
+                    try:
+                        await avisar_pago_sem_ticket(g, pedido, (pedido['pago_por'] or 'site') + ' (site)')
+                    except Exception as e:
+                        print(f'[regear] aviso do pedido #{pedido["id"]} sem ticket: {e!r}')
                 continue
             try:
                 await avisar_pago(canal, canal.guild, pedido, (pedido['pago_por'] or 'site') + ' (site)')

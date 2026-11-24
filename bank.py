@@ -301,7 +301,11 @@ class BankCog(commands.Cog):
         motivo = (motivo or '').strip()[:150]
 
         # Daqui pra baixo tudo toca o banco: defer antes, followup depois.
-        await interaction.response.defer()
+        # Defer PRIVADO (24/11/2026): com o defer público, o 1º followup herda o
+        # público e o ephemeral=True é ignorado — "❌ Saldo insuficiente. Você
+        # tem X" aparecia pro canal inteiro. Agora a 1ª resposta é só de quem
+        # usou o comando; o anúncio da transferência vai num followup público.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             ok, novo = await database.run_db(
                 database.transfer_balance,
@@ -322,15 +326,21 @@ class BankCog(commands.Cog):
                 ephemeral=True)
             return
 
+        # O saldo de quem transferiu fica só pra ele; o canal vê a transferência.
+        await interaction.followup.send(
+            f'✅ Transferiu **{fmt(valor)}** para {usuario.mention}. Seu saldo agora: **{fmt(novo)}**.',
+            ephemeral=True)
         embed = discord.Embed(title='🔄 Transferência Realizada!', color=cores.OURO)
         embed.set_author(name=remetente.display_name, icon_url=remetente.display_avatar.url)
         embed.add_field(name='➡️ Para',          value=usuario.mention, inline=True)
         embed.add_field(name='💸 Valor',          value=fmt(valor),      inline=True)
-        embed.add_field(name='💎 Seu saldo agora', value=fmt(novo),      inline=True)
         if motivo:
             embed.add_field(name='📝 Motivo', value=motivo, inline=False)
         embed.set_footer(text='XnoMercy Guild')
-        await interaction.followup.send(content=usuario.mention, embed=embed)
+        try:
+            await interaction.followup.send(content=usuario.mention, embed=embed, ephemeral=False)
+        except Exception as e:
+            print(f'[bank] anuncio da transferencia {remetente.id} -> {usuario.id}: {e!r}')
 
         await _log(interaction.guild,
             f'🔄 **{remetente.display_name}** transferiu **{fmt(valor)}** para **{usuario.display_name}**.'

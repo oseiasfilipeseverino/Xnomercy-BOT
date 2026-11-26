@@ -334,6 +334,16 @@ def init_db():
             ('recrutamento','Recrutamento XnoMercy','Bem-vindo ao recrutamento!\n\n1. Nick no Albion\n2. Build principal\n3. Experiencia com HCE/ZvZ/Raid\n4. Por que quer entrar na XnoMercy?'),
             ('suporte','Suporte XnoMercy','Ticket de suporte aberto!\n\nDescreva seu problema. Um membro da lideranca ira te ajudar!'),
             ('saque','Solicitar Saque','Solicitacao de saque!\n\n1. Nick no Albion\n2. Valor que deseja sacar\n3. Como prefere receber\n\nUse /meu-saldo para ver seu saldo.'),
+            # 2ª mensagem do ticket de recrutamento (vai logo depois do painel).
+            # Editável no /configurar_ticket "Recrutamento (2ª mensagem)"; "-" desliga.
+            # Texto da liderança (26/11).
+            ('recrutamento_2','⚔️ BEM-VINDO À XNOMERCY! ⚔️',
+             '📜 **Atenção às regras:**\n\n'
+             '**1.** Se está online, esteja no **Discord, em call**!\n'
+             '**2.** Respeite os colegas.\n'
+             '**3.** A guild **não tem conteúdo obrigatório**, exceto os **transportes**!\n'
+             '**4.** Player **inativo** e que não participa de conteúdo será **removido**.\n\n'
+             'Bom jogo e bora pra cima! 🔥'),
         ]:
             c.execute('INSERT INTO ticket_messages (ticket_type,title,message) VALUES (%s,%s,%s) ON CONFLICT (ticket_type) DO NOTHING', (t, title, msg))
 

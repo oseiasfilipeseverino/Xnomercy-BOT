@@ -32,7 +32,16 @@ adm.close()
 env = dict(os.environ, DATABASE_URL=urlunparse(url._replace(path='/novo_bot')))
 codigo = ("import database\n"
           "database.init_db()\n"
+          # Banco de produção: a mensagem do recrutamento foi editada no /configurar_ticket
+          # e a 2ª mensagem (26/11) ainda não existe. O restart cria a 2ª sem mexer na editada.
+          "c = database.get_connection(); k = c.cursor()\n"
+          "k.execute(\"update ticket_messages set message='EDITADA' where ticket_type='recrutamento'\")\n"
+          "k.execute(\"delete from ticket_messages where ticket_type='recrutamento_2'\")\n"
+          "c.commit(); database.release(c)\n"
           "database.init_db()\n"          # a segunda vez, como em todo restart
+          "r = database.get_ticket_message('recrutamento'); s = database.get_ticket_message('recrutamento_2')\n"
+          "print('editada mantida' if r and r['message'] == 'EDITADA' else 'editada nao criado')\n"
+          "print('segunda criada' if s and 'BEM-VINDO' in s['title'] and 'transportes' in s['message'] else 'segunda nao criado')\n"
           "c = database.get_connection(); k = c.cursor()\n"
           "k.execute(\"select count(*) from pg_indexes where indexname in "
           "('idx_sched_thread','idx_slot_event','idx_tx_discord','idx_perm_name','tickets_um_aberto_v2')\")\n"

@@ -283,6 +283,24 @@ class CloseTicketView(LoggedView):
         await arquivar_ticket(interaction.channel, interaction.guild, interaction.message)
  
  
+async def enviar_segunda_mensagem(ch, chave: str, cor):
+    """Mensagem a mais depois do painel do ticket (26/11: recrutamento).
+    O texto fica em ticket_messages com a chave `chave` e é editado pelo
+    /configurar_ticket. Mensagem vazia ou "-" desliga. Se falhar, só registra:
+    o painel com as perguntas já foi e o ticket segue normal."""
+    try:
+        msg = await database.run_db(database.get_ticket_message, chave)
+        texto = (msg or {}).get('message') or ''
+        if texto.strip() in ('', '-'):
+            return
+        titulo = (msg.get('title') or '').strip()
+        embed = discord.Embed(title=titulo if titulo not in ('', '-') else None,
+                              description=texto, color=cor)
+        await ch.send(embed=embed)
+    except Exception as e:
+        print(f'[tickets] 2ª mensagem ({chave}) não enviada em {getattr(ch, "id", "?")}: {e!r}')
+
+
 class TicketButton(discord.ui.Button):
     def __init__(self, ticket_type: str):
         cfg = TICKET_TYPES[ticket_type]
@@ -425,6 +443,8 @@ class TicketButton(discord.ui.Button):
 
         try:
             await ch.send(content=user.mention, embed=embed, view=CloseTicketView())
+            if self.ticket_type == 'recrutamento':
+                await enviar_segunda_mensagem(ch, 'recrutamento_2', cfg['color'])
             if self.ticket_type == 'regear':
                 import regear
                 await regear.iniciar_pedido(ch, user)
@@ -671,11 +691,12 @@ class TicketsCog(commands.Cog):
     @app_commands.command(name='configurar_ticket', description='[LÍDER] Edita a mensagem de um tipo de ticket.')
     @app_commands.describe(
         tipo='Tipo do ticket',
-        titulo='Novo título',
-        mensagem='Nova mensagem (use \\n para quebrar linha)'
+        titulo='Novo título ("-" para sem título)',
+        mensagem='Nova mensagem (use \\n para quebrar linha; na 2ª mensagem, "-" desliga)'
     )
     @app_commands.choices(tipo=[
         app_commands.Choice(name='Recrutamento', value='recrutamento'),
+        app_commands.Choice(name='Recrutamento (2ª mensagem)', value='recrutamento_2'),
         app_commands.Choice(name='Suporte',      value='suporte'),
         app_commands.Choice(name='Saque',        value='saque'),
         app_commands.Choice(name='Regear',       value='regear'),

@@ -40,9 +40,14 @@ import config
 
 _config_falso = {}
 _avisos = []
+_banco_fora = []          # nao vazio: get_config estrito levanta, como o real
 
 
-def _get_config(key):
+def _get_config(key, estrito=False):
+    if _banco_fora:
+        if estrito:
+            raise RuntimeError('banco fora')
+        return ''
     return _config_falso.get(key, '')
 
 
@@ -179,6 +184,50 @@ except Exception:
     morreu = True
 checar(not morreu,
        'o wrapper engole a excecao (tasks.loop PARA o laco se ela escapar)')
+
+# ── BUG-D2 (revisao de dezembro): os quatro jeitos de o alarme ficar cego ───────
+secao('linha de base "{}" (o acerto de 31/10 deixou a lista vazia)')
+cog = montar([('666', 'Novato', 500.0, 0.0, 500.0)])
+_config_falso[conciliacao.CHAVE_BASE] = '{}'
+asyncio.run(cog._conferir())
+checar(len(_avisos) == 1 and 'Novato' in _avisos[0].description,
+       'lista vazia nao e primeira vez: a divergencia nova avisa')
+checar(json.loads(_config_falso[conciliacao.CHAVE_BASE]) == {'666': 500.0}, 'e so depois entra na base')
+
+secao('linha de base ilegivel')
+cog = montar(HISTORICO)
+_config_falso[conciliacao.CHAVE_BASE] = '{quebrado'
+asyncio.run(cog._conferir())
+checar(len(_avisos) == 1 and 'Gayzaoviadao' in _avisos[0].description,
+       'ilegivel conta como vazia: um alerta a mais, nunca um a menos')
+
+secao('erro de banco ao ler a linha de base')
+cog = montar(HISTORICO + [('777', 'Sumido', 10.0, 0.0, 10.0)])
+_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+_banco_fora.append(1)
+try:
+    asyncio.run(cog._conferir())
+    estourou = False
+except Exception:
+    estourou = True
+_banco_fora.clear()
+checar(estourou and not _avisos, 'erro de banco nao vira "primeira vez": o ciclo falha e tenta amanha')
+checar('777' not in json.loads(_config_falso[conciliacao.CHAVE_BASE]), 'e a divergencia nao vira conhecida')
+
+secao('sem canal para avisar')
+for nome, preparar in (('sem channel_logs configurado', lambda: _config_falso.update(channel_logs='')),
+                       ('canal de logs apagado', lambda: setattr(config, 'get_home_guild', lambda _b: GuildFalsa(None))),
+                       ('servidor nao encontrado', lambda: setattr(config, 'get_home_guild', lambda _b: None))):
+    cog = montar(HISTORICO + [('888', 'Escondido', 10.0, 0.0, 10.0)])
+    _config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+    preparar()
+    try:
+        asyncio.run(cog._conferir())
+        estourou = False
+    except Exception:
+        estourou = True
+    checar(estourou and '888' not in json.loads(_config_falso[conciliacao.CHAVE_BASE]),
+           f'{nome}: da erro e a divergencia continua nova (antes, virava conhecida sem aviso)')
 
 # ── 9. O cog esta registrado ──────────────────────────────────────────────────
 secao('ligado no bot')

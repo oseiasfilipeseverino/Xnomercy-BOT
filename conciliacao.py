@@ -21,6 +21,7 @@ igual a um alerta desligado.
 
 import cores
 import datetime
+import sys
 
 import discord
 from discord.ext import commands, tasks
@@ -49,18 +50,28 @@ class ConciliacaoCog(commands.Cog):
     def cog_unload(self):
         self.conferir.cancel()
 
-    async def _base_conhecida(self) -> dict:
+    async def _base_conhecida(self):
+        """A linha de base gravada, ou None se ela nunca foi gravada (1ª execução).
+
+        "{}" é uma base de verdade: o acerto de 31/10 deixou a lista vazia, e o
+        código tratava vazia como 1ª vez, guardando a divergência nova sem avisar
+        (BUG-D2, revisão de dezembro). Erro de banco sobe (estrito): o ciclo
+        falha e tenta amanhã, em vez de virar 1ª vez e engolir o que houver."""
         import json
-        bruto = await database.run_db(database.get_config, CHAVE_BASE)
+        bruto = await database.run_db(database.get_config, CHAVE_BASE, True)
         if not bruto:
-            return {}
+            return None
         try:
-            return json.loads(bruto)
+            base = json.loads(bruto)
         except (ValueError, TypeError):
-            # Linha de base corrompida: trata como vazia em vez de estourar. O
-            # efeito é um alerta a mais, nunca um alerta a menos.
-            print('[conciliacao] linha de base ilegivel, tratando como vazia')
+            base = None
+        if not isinstance(base, dict):
+            # Corrompida: conta como vazia, e não como 1ª vez. O efeito é um
+            # alerta a mais, nunca um alerta a menos.
+            print('[conciliacao] linha de base ilegível: todas as divergências vão no aviso',
+                  file=sys.stderr, flush=True)
             return {}
+        return base
 
     async def _gravar_base(self, divergentes):
         import json
@@ -77,7 +88,7 @@ class ConciliacaoCog(commands.Cog):
         try:
             await self._conferir()
         except Exception as e:
-            print(f'[conciliacao] ciclo falhou (segue amanha): {e!r}', flush=True)
+            print(f'[conciliacao] ciclo falhou (segue amanha): {e!r}', file=sys.stderr, flush=True)
 
     async def _conferir(self):
         divergentes = await database.run_db(database.get_saldos_divergentes)
@@ -88,7 +99,7 @@ class ConciliacaoCog(commands.Cog):
             return
 
         base = await self._base_conhecida()
-        if not base:
+        if base is None:
             # Primeira execução: registra o retrato de hoje sem alarmar. O que
             # já estava torto quando isto entrou no ar não é notícia.
             gravada = await self._gravar_base(divergentes)
@@ -116,14 +127,16 @@ class ConciliacaoCog(commands.Cog):
 
     async def _avisar(self, novos):
         try:
+            # Sem onde avisar é erro, não "pronto": antes voltava normal e o
+            # chamador gravava a divergência como conhecida sem ninguém ter
+            # visto (BUG-D2). Com o erro, ela continua nova até o aviso sair.
             guild = config.get_home_guild(self.bot)
             if not guild:
-                return
-            canal_id = await database.run_db(database.get_config, 'channel_logs')
+                raise RuntimeError('servidor da guild não encontrado: não avisei')
+            canal_id = await database.run_db(database.get_config, 'channel_logs', True)
             canal = guild.get_channel(int(canal_id)) if canal_id else None
             if not canal:
-                print('[conciliacao] sem canal de logs — nao avisei', flush=True)
-                return
+                raise RuntimeError('sem canal de logs (channel_logs): não avisei')
 
             linhas = []
             for did, nome, saldo, extrato, dif, antes in novos[:15]:
@@ -148,7 +161,7 @@ class ConciliacaoCog(commands.Cog):
             await canal.send(embed=embed,
                              allowed_mentions=discord.AllowedMentions.none())
         except Exception as e:
-            print(f'[conciliacao] falha ao avisar: {e!r}', flush=True)
+            print(f'[conciliacao] falha ao avisar: {e!r}', file=sys.stderr, flush=True)
             raise      # o chamador não pode gravar a linha de base se isto falhou
 
     @conferir.before_loop

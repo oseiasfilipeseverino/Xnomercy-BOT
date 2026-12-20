@@ -31,9 +31,10 @@ from permissions import is_financial
 
 FORMATO = 'xnomercy-backup-1'
 
-# O que NÃO dá pra reconstruir. Fora daqui, de propósito: prices_cache,
-# items_catalog, item_recipes, price_demand (o price_updater e o site refazem),
-# api_cache, rate_hits, pending_logs (passageiros).
+# O que NÃO dá pra reconstruir. Toda tabela que o bot ou o site criam fica numa
+# destas duas listas: o test_backup confere, e a cópia diária avisa se achar no
+# banco uma tabela que não está em nenhuma. Até 20/12/2026 a lista era só esta
+# primeira parte, e a cópia não levava regear nem advertências (BUG-E1).
 TABELAS = [
     'players', 'transactions', 'member_departures',
     'scheduled_events', 'slot_assignments', 'pending_splits',
@@ -42,7 +43,19 @@ TABELAS = [
     'builds', 'price_alerts', 'purge_strikes', 'albion_guild_members',
     'guild_config', 'site_config', 'site_sections', 'welcome_config',
     'permissions', 'app_users',
+    'advertencias', 'advertencia_fila',
+    'regear_pedidos', 'regear_itens', 'regear_compra_marca',
+    'registro_fila',
 ]
+
+# Fora de propósito. Preço, catálogo e receitas: o price_updater e o site baixam
+# de novo sozinhos. Passageiras: cache de API, contagem de acesso, logs na fila e
+# a vigia (o "estou vivo" do bot, regravado a cada minuto; na cópia, a linha que
+# o bot cria ao ligar faria a restauração recusar).
+FORA = (
+    'prices_cache', 'prices_scan', 'price_demand', 'items_catalog', 'item_recipes',
+    'api_cache', 'rate_hits', 'pending_logs', 'vigia',
+)
 
 # Hash de senha não vai pra arquivo postado no Discord, nem criptografado. Numa
 # restauração, quem tem login de usuário/senha no site cria a senha de novo.
@@ -79,6 +92,8 @@ def gerar_backup():
                           'linhas': [[r[i] for i in manter] for r in c.fetchall()]}
         c.execute('SELECT COALESCE(SUM(balance), 0) FROM players')
         saldo_total = float(c.fetchone()[0] or 0)
+        c.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        sem_copia = sorted({r[0] for r in c.fetchall()} - set(TABELAS) - set(FORA))
         conn.rollback()
     finally:
         database.release(conn)
@@ -89,6 +104,7 @@ def gerar_backup():
     bruto = json.dumps(doc, ensure_ascii=False, default=str).encode('utf-8')
     resumo = {'linhas': {t: len(v['linhas']) for t, v in tabelas.items()},
               'saldo_total': saldo_total,
+              'sem_copia': sem_copia,
               'bytes': 0}
     conteudo = gzip.compress(bruto, 9)
     resumo['bytes'] = len(conteudo)
@@ -152,9 +168,15 @@ class BackupCog(commands.Cog):
                  f'{resumo["saldo_total"]:,.0f} prata) · {n.get("transactions", 0)} transações · '
                  f'{n.get("scheduled_events", 0)} eventos · {n.get("pending_splits", 0)} splits · '
                  f'{n.get("energy_records", 0)} registros de energia · '
-                 f'{resumo["bytes"] / 1024:.0f} KB\n'
-                 '-# Guarde este arquivo: sem ele não há como recuperar saldos. '
-                 'Restaurar: `restaurar_backup.py`.')
+                 f'{n.get("regear_pedidos", 0)} pedidos de regear · '
+                 f'{n.get("advertencias", 0)} advertências · '
+                 f'{resumo["bytes"] / 1024:.0f} KB\n')
+        if resumo.get('sem_copia'):
+            texto += ('⚠️ Estas tabelas do banco não estão na cópia nem na lista do que fica de fora: '
+                      + ', '.join(resumo['sem_copia'])
+                      + '. Avise quem cuida do bot para decidir em qual lista do backup.py elas entram.\n')
+        texto += ('-# Guarde este arquivo: sem ele não há como recuperar saldos. '
+                  'Restaurar: `restaurar_backup.py`.')
         await canal.send(texto, file=discord.File(io.BytesIO(conteudo), filename=nome),
                          allowed_mentions=SEM_MENCOES)
         print(f'[backup] postado em #{canal.name}: {resumo["bytes"]} bytes, {n}')

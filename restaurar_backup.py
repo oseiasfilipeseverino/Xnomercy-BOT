@@ -17,8 +17,10 @@ Uso (com DATABASE_URL do banco de DESTINO no ambiente):
 O que NÃO volta: senha dos logins de usuário/senha do site (o hash não vai pro
 Discord). Esses logins voltam bloqueados — crie a senha de novo em /gestao/usuarios.
 Preços, catálogo e receitas também não estão na cópia: o bot e o site baixam
-de novo sozinhos. Mensagem em massa na fila e evento esperando ação do bot são
-desarmados: uma cópia antiga não pode reenviar DM nem pingar a guild ao religar o bot.
+de novo sozinhos. Mensagem em massa na fila, evento esperando ação do bot e
+advertência na fila são desarmados: uma cópia antiga não pode reenviar DM nem
+pingar a guild ao religar o bot. Regear, advertências e a fila de registro vêm na
+cópia desde 20/12/2026; cópias mais antigas voltam sem eles.
 """
 import gzip
 import json
@@ -95,6 +97,14 @@ def _desarmar(c, doc):
                   "'pending_delete', 'deleting') RETURNING id, title")
         for ev, titulo in c.fetchall():
             print('  evento ' + str(ev) + ' ("' + str(titulo) + '") esperava o bot: marcado como finalizado, confira')
+    if 'advertencia_fila' in doc['tabelas']:
+        # Pedido que esperava o bot: ele daria a advertência e mandaria a DM de novo.
+        c.execute("UPDATE advertencia_fila SET status='desarmado', "
+                  "resumo='Desarmado ao restaurar o backup: nada foi enviado de novo.' "
+                  "WHERE status='pendente' RETURNING id, motivo")
+        for pid, motivo in c.fetchall():
+            print('  pedido de advertência ' + str(pid) + ' ("' + str(motivo) + '") estava na fila: '
+                  'desarmado, ninguém recebeu de novo. Se ainda valer, peça de novo')
 
 
 def restaurar(conn, doc, forcar=False):

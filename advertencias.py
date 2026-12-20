@@ -21,6 +21,7 @@ grava o resumo de volta na linha, pra quem pediu conferir.
 """
 import asyncio
 import re
+import sys
 
 import discord
 from discord import app_commands
@@ -166,6 +167,20 @@ def _criar_fila(c):
         done_at TIMESTAMP)''')
 
 
+def _criar_tabelas():
+    """As duas tabelas, ao ligar o bot (como o regear faz no cog_load). Antes,
+    "advertencias" só nascia na 1ª advertência, e a restauração do backup num
+    banco novo recusava por falta dela (BUG-E1, revisão de dezembro)."""
+    conn = database.get_connection()
+    try:
+        c = conn.cursor()
+        _criar_tabela(c)
+        _criar_fila(c)
+        conn.commit()
+    finally:
+        database.release(conn)
+
+
 def _tirar_da_fila():
     """(id, nicks, motivo, autor) do pedido mais antigo, já marcado 'enviando'.
     None se a fila está vazia."""
@@ -204,6 +219,11 @@ class AdvertenciasCog(commands.Cog):
         self.bot = bot
 
     async def cog_load(self):
+        try:
+            await database.run_db(_criar_tabelas)
+        except Exception as e:
+            # Banco fora ao ligar: cada função cria a sua tabela quando roda.
+            print(f'[advertencia] tabelas não criadas ao ligar: {e!r}', file=sys.stderr)
         self.checar_fila.start()
 
     async def cog_unload(self):

@@ -178,6 +178,36 @@ asyncio.run(AD.AdvertenciasCog.checar_fila.coro(cog))
 cog.aplicar = aplicar_ok
 checar(8 in fechados and 'Erro no meio do envio' in fechados[8], 'erro no envio fecha o pedido sem derrubar o loop')
 
+# BUG-E1: a restauração do backup num banco novo precisa das duas tabelas logo ao
+# ligar o bot; antes, "advertencias" só nascia na 1ª advertência dada.
+print('\n-- ao ligar, o bot cria as duas tabelas')
+ligou = []
+
+
+async def run_db_ligar(fn, *a, **kw):
+    ligou.append(fn.__name__)
+
+
+async def run_db_fora(fn, *a, **kw):
+    ligou.append(fn.__name__)
+    raise RuntimeError('banco fora')
+
+
+cog_novo = AD.AdvertenciasCog(None)
+cog_novo.checar_fila = types.SimpleNamespace(start=lambda: ligou.append('fila ligada'))
+database.run_db = run_db_ligar
+asyncio.run(cog_novo.cog_load())
+checar(ligou == ['_criar_tabelas', 'fila ligada'], f'cog_load cria as tabelas e liga a fila ({ligou})')
+feitas = []
+falso = types.SimpleNamespace(execute=lambda sql, *a: feitas.append(sql.split('(')[0].split()[-1]))
+AD._criar_tabela(falso)
+AD._criar_fila(falso)
+checar(feitas == ['advertencias', 'advertencia_fila'], f'as duas tabelas ({feitas})')
+ligou.clear()
+database.run_db = run_db_fora
+asyncio.run(cog_novo.cog_load())
+checar(ligou == ['_criar_tabelas', 'fila ligada'], f'banco fora ao ligar: a fila liga mesmo assim ({ligou})')
+
 if falhas:
     print(f'\nFALHOU: {len(falhas)}')
     sys.exit(1)

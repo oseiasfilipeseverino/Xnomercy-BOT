@@ -62,8 +62,12 @@ k.execute("CREATE TABLE IF NOT EXISTS energy_records (id SERIAL PRIMARY KEY, rec
 k.execute("CREATE TABLE IF NOT EXISTS app_users (id SERIAL PRIMARY KEY, username TEXT UNIQUE, password_hash TEXT NOT NULL, is_admin INTEGER DEFAULT 0, access_tracker INTEGER DEFAULT 1, access_craft INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT NOW())")
 k.execute("CREATE TABLE IF NOT EXISTS site_config (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
 k.execute("CREATE TABLE IF NOT EXISTS site_sections (id SERIAL PRIMARY KEY)")
+k.execute("CREATE TABLE IF NOT EXISTS regear_compra_marca (item_id INTEGER NOT NULL, idx INTEGER NOT NULL, unidade INTEGER NOT NULL, marcado_por TEXT DEFAULT '', marcado_em TIMESTAMP DEFAULT NOW(), PRIMARY KEY (item_id, idx, unidade))")
 k.execute("INSERT INTO site_config VALUES ('color_bg','#000') ON CONFLICT DO NOTHING")
 """
+# O que o bot cria ao ligar: o init_db e as tabelas que os cogs criam no cog_load.
+BOT_LIGADO = ('import database, regear, advertencias\n'
+              'database.init_db()\nregear.init_tabelas()\nadvertencias._criar_tabelas()\n')
 
 
 def criar(banco, com_site=True):
@@ -71,9 +75,13 @@ def criar(banco, com_site=True):
     conn.cursor().execute('DROP DATABASE IF EXISTS ' + banco)
     conn.cursor().execute('CREATE DATABASE ' + banco)
     conn.close()
-    codigo = 'import database\ndatabase.init_db()\nc = database.get_connection(); k = c.cursor()\n'
+    codigo = BOT_LIGADO + 'c = database.get_connection(); k = c.cursor()\n'
     codigo += (SITE_MINIMO if com_site else '') + 'c.commit()\n'
-    subprocess.run([sys.executable, '-c', codigo], env=env(banco), cwd=AQUI, check=True, capture_output=True, timeout=120)
+    p = subprocess.run([sys.executable, '-c', codigo], env=env(banco), cwd=AQUI, capture_output=True,
+                       text=True, encoding='utf-8', errors='replace', timeout=120)
+    if p.returncode != 0:
+        checar(False, f'banco {banco} criado como o bot e o site criam ({p.stderr[-300:]})')
+        raise SystemExit(1)
 
 
 def rodar(banco, arq, modo='--restaurar'):
@@ -89,8 +97,16 @@ for s in ("INSERT INTO players(discord_id,username,balance,total_earned) VALUES 
           "INSERT INTO app_users(username,password_hash) VALUES ('tester','hash-real')",
           "UPDATE guild_config SET value='7' WHERE key='guild_tax'",
           "INSERT INTO site_config VALUES ('broadcast_pending','mensagem antiga'),('broadcast_cargos','[]')",
-          "INSERT INTO scheduled_events(title,channel_id,slots,scheduled_time,status,created_by) VALUES ('Antigo','1','[]','2026-01-01T00:00','pending_post','x'),('Vale','1','[]','2026-01-01T00:00','waiting','x')"):
+          "INSERT INTO scheduled_events(title,channel_id,slots,scheduled_time,status,created_by) VALUES ('Antigo','1','[]','2026-01-01T00:00','pending_post','x'),('Vale','1','[]','2026-01-01T00:00','waiting','x')",
+          # BUG-E1: regear, advertências e a fila de registro também voltam.
+          "INSERT INTO advertencias(player,motivo) VALUES ('Ana','faltou na CTA')",
+          "INSERT INTO advertencia_fila(nicks,motivo,status) VALUES ('Ana','na fila','pendente'),('Bruno','já foi','feito')",
+          "INSERT INTO regear_pedidos(channel_id,discord_id,username,status) VALUES ('500','1','Ana','aprovado')",
+          "INSERT INTO regear_itens(pedido_id,tipo,titulo,tier,morte_id) VALUES (1,'build','x',8,555)",
+          "INSERT INTO regear_compra_marca(item_id,idx,unidade,marcado_por) VALUES (1,0,0,'Bruno')",
+          "INSERT INTO registro_fila(discord_id,guild_id,nick,origem,pedido_por,channel_id) VALUES ('3','g','Carla','site','x','c')"):
     q('orig_bk', s)
+NOVAS = ('advertencias', 'advertencia_fila', 'regear_pedidos', 'regear_itens', 'regear_compra_marca', 'registro_fila')
 pasta = pathlib.Path(tempfile.mkdtemp(prefix='xnm_bk_'))
 arq = pasta / 'copia.json.gz'
 p = subprocess.run([sys.executable, '-c', "import backup,sys; open(sys.argv[1],'wb').write(backup.gerar_backup()[0])", str(arq)],
@@ -114,12 +130,19 @@ checar('saldo total conferido' in p.stdout, 'o script confere e mostra o saldo')
 checar(q('dest_bk', "SELECT value FROM guild_config WHERE key='guild_tax'")[0][0] == '7', 'a configuração da cópia substitui a inicial')
 difere = [t for t, d in doc['tabelas'].items() if q('dest_bk', 'SELECT count(*) FROM ' + t)[0][0] != len(d['linhas'])]
 checar(not difere, f'todas as tabelas com as linhas da cópia ({difere})')
+voltaram = {t: q('dest_bk', 'SELECT count(*) FROM ' + t)[0][0] for t in NOVAS}
+checar(voltaram == {t: q('orig_bk', 'SELECT count(*) FROM ' + t)[0][0] for t in NOVAS} and all(voltaram.values()),
+       f'regear, advertências e a fila de registro voltam ({voltaram})')
 checar(q('dest_bk', 'SELECT password_hash FROM app_users')[0][0] == '!', 'login volta bloqueado')
 
 print('\n-- o que estava na fila não dispara')
 checar(q('dest_bk', "SELECT value FROM site_config WHERE key='broadcast_pending'")[0][0] == '', 'mensagem em massa antiga não reenvia')
 est = dict(q('dest_bk', 'SELECT title, status FROM scheduled_events'))
 checar(est == {'Antigo': 'finished', 'Vale': 'waiting'}, f'evento esperando o bot é desarmado, o resto fica ({est})')
+fila = dict(q('dest_bk', 'SELECT motivo, status FROM advertencia_fila'))
+checar(fila == {'na fila': 'desarmado', 'já foi': 'feito'},
+       f'advertência que estava na fila não manda DM de novo ({fila})')
+checar('advertência' in p.stdout and 'na fila' in p.stdout, 'e o script avisa qual foi desarmada')
 
 print('\n-- depois de restaurar')
 nid = q('dest_bk', "INSERT INTO scheduled_events(title,channel_id,slots,scheduled_time,created_by) VALUES ('Novo','1','[]','2026-01-01T00:00','x') RETURNING id")[0][0]

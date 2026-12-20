@@ -14,7 +14,7 @@ from discord.ext import commands
 import database
 from permissions import is_financial, is_member
 from discord_utils import (log_channel, add_lista, cortar, enviar_embed,
-                           LIM_DESCRICAO)
+                           so_para_quem_pediu, LIM_DESCRICAO)
 
 
 def fmt(v: float) -> str:
@@ -206,9 +206,11 @@ def _listar_falhas(embed, falharam):
 
 
 async def _avisar_lote_falhou(interaction, falharam, o_que):
-    await interaction.followup.send(
+    # Só quando ninguém do lote foi processado: nada saiu depois do defer ainda.
+    await so_para_quem_pediu(
+        interaction,
         f'❌ Falha no banco: {o_que}. Pode rodar o comando de novo para: '
-        + ', '.join(m.display_name for m in falharam), ephemeral=True)
+        + ', '.join(m.display_name for m in falharam))
 
 
 class BankCog(commands.Cog):
@@ -232,9 +234,9 @@ class BankCog(commands.Cog):
             balance = await database.run_db(database.get_player_balance, str(user.id))
         except Exception as e:
             print(f'[bank] erro ao ler saldo de {user.id}: {e!r}', file=sys.stderr)
-            await interaction.followup.send(
-                '⚠️ Nao consegui consultar o saldo agora. Tente de novo em instantes.',
-                ephemeral=True)
+            # O saldo é público (decisão de 20/12); o erro, só para quem pediu (UX-1).
+            await so_para_quem_pediu(
+                interaction, '⚠️ Nao consegui consultar o saldo agora. Tente de novo em instantes.')
             return
         rank    = await database.run_db(database.get_player_rank, str(user.id))
 
@@ -483,7 +485,7 @@ class BankCog(commands.Cog):
         await interaction.response.defer()
         balances = await database.run_db(database.get_all_balances)
         if not balances:
-            await interaction.followup.send('📭 Nenhum saldo registrado.', ephemeral=True)
+            await so_para_quem_pediu(interaction, '📭 Nenhum saldo registrado.')
             return
 
         medals = ['🥇', '🥈', '🥉']
@@ -699,8 +701,8 @@ class BankCog(commands.Cog):
             await _avisar_lote_falhou(interaction, falharam, 'Ninguém foi pago')
             return
         if not results:
-            await interaction.followup.send(
-                '❌ Saldo insuficiente pra todo mundo listado:\n' + '\n'.join(insufficient), ephemeral=True)
+            await so_para_quem_pediu(
+                interaction, '❌ Saldo insuficiente pra todo mundo listado:\n' + '\n'.join(insufficient))
             return
 
         if len(results) == 1:

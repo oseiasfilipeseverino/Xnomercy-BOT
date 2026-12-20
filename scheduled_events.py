@@ -16,7 +16,7 @@ from datetime import datetime, timezone, timedelta
 
 import database
 from discord_utils import (SEM_MENCOES, mencoes_do_ping, cortar, add_lista,
-                           LIM_TITULO, LIM_DESCRICAO, LIM_CAMPO)
+                           so_para_quem_pediu, LIM_TITULO, LIM_DESCRICAO, LIM_CAMPO)
 from permissions import can_manage_events
 import config
 import emojis_armas
@@ -185,13 +185,12 @@ class ScheduledEventsCog(commands.Cog):
                 database.get_scheduled_event_by_thread_any_status, str(interaction.channel.id))
         except Exception as db_err:
             print("[conferencia] ERRO DB: " + repr(db_err), file=sys.stderr)
-            await interaction.followup.send(
-                '⚠️ Falha ao consultar o banco. Tente de novo em instantes.', ephemeral=True)
+            # Com publico:sim o defer é público: so_para_quem_pediu mantém o erro privado (UX-1).
+            await so_para_quem_pediu(interaction, '⚠️ Falha ao consultar o banco. Tente de novo em instantes.')
             return
 
         if not event:
-            await interaction.followup.send(
-                '❌ Este topico nao pertence a nenhum evento.', ephemeral=True)
+            await so_para_quem_pediu(interaction, '❌ Este topico nao pertence a nenhum evento.')
             return
 
         try:
@@ -200,8 +199,7 @@ class ScheduledEventsCog(commands.Cog):
             # Antes o erro virava lista vazia e a conferência dizia "ninguém
             # fechou" com o evento cheio (revisão de 29/10, B-16).
             print("[conferencia] ERRO DB: " + repr(db_err), file=sys.stderr)
-            await interaction.followup.send(
-                '⚠️ Falha ao consultar o banco. Tente de novo em instantes.', ephemeral=True)
+            await so_para_quem_pediu(interaction, '⚠️ Falha ao consultar o banco. Tente de novo em instantes.')
             return
         slots       = parse_slots(event['slots'])
         por_slot    = {a['slot_number']: a for a in assignments}

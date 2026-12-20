@@ -15,7 +15,7 @@ from permissions import can_manage_events, is_member, is_financial, has_permissi
 from bank import parse_prata   # aceita 1.200.000 / 1200000 / 1,200,000
 from view_utils import LoggedView
 from discord_utils import (log_channel, alertar_financeiro, cortar,
-                           add_lista, LIM_TITULO, LIM_DESCRICAO)
+                           add_lista, so_para_quem_pediu, LIM_TITULO, LIM_DESCRICAO)
 
 
 def fmt(v: float) -> str:
@@ -799,12 +799,12 @@ class EventsCog(commands.Cog):
     @app_commands.command(name='simular_evento', description='Simula a distribuição proporcional do loot. Informe o valor total e o reparo.')
     @app_commands.describe(valor_total='Loot total — ex: 25.000.000 ou 25000000', reparo='Reparo total — ex: 2.000.000 (0 se não houver)')
     async def simular(self, interaction: discord.Interaction, valor_total: str, reparo: str = '0'):
-        # defer PUBLICO: a simulacao serve pra guild conferir a divisao antes do
-        # deposito, entao o resultado tem que ser visivel. As recusas continuam
-        # privadas — followup aceita ephemeral por mensagem.
-        await interaction.response.defer()
+        # A simulação serve para a guild conferir a divisão antes do depósito: o
+        # resultado é público. Recusa e erro, só para quem pediu (UX-1). O que não
+        # precisa do banco é conferido antes do defer; depois dele, a 1ª mensagem
+        # herdaria o público, e por isso as recusas passam por so_para_quem_pediu.
         if not (can_manage_events(interaction.user) or is_staff_up(interaction.user)):
-            await interaction.followup.send('❌ Sem permissão.', ephemeral=True)
+            await so_para_quem_pediu(interaction, '❌ Sem permissão.')
             return
 
         # Aceita 1.200.000 / 1200000 / 1,200,000 — ver bank.parse_prata. O campo era
@@ -812,35 +812,36 @@ class EventsCog(commands.Cog):
         valor_total_n = parse_prata(valor_total)
         reparo_n      = parse_prata(reparo if reparo not in (None, '') else '0')
         if valor_total_n is None or reparo_n is None:
-            await interaction.followup.send(
-                '❌ Valor não reconhecido. Escreva como preferir: `25.000.000`, `25000000` ou `25,000,000`.',
-                ephemeral=True)
+            await so_para_quem_pediu(
+                interaction,
+                '❌ Valor não reconhecido. Escreva como preferir: `25.000.000`, `25000000` ou `25,000,000`.')
             return
         if valor_total_n <= 0 or reparo_n < 0:
-            await interaction.followup.send(
-                '❌ O loot precisa ser maior que zero e o reparo não pode ser negativo.', ephemeral=True)
+            await so_para_quem_pediu(
+                interaction, '❌ O loot precisa ser maior que zero e o reparo não pode ser negativo.')
             return
         valor_total, reparo = valor_total_n, reparo_n
 
+        await interaction.response.defer()
         event = await database.run_db(database.get_event_by_channel, str(interaction.channel_id))
         if not event:
-            await interaction.followup.send('❌ Este canal não é um canal de evento.', ephemeral=True)
+            await so_para_quem_pediu(interaction, '❌ Este canal não é um canal de evento.')
             return
 
         participants = await database.run_db(database.get_event_participants, event['id'])
         if not participants:
-            await interaction.followup.send('❌ Nenhum participante registrado.', ephemeral=True)
+            await so_para_quem_pediu(interaction, '❌ Nenhum participante registrado.')
             return
 
         taxas = await _taxas()
         if taxas is None:
-            await interaction.followup.send(ERRO_TAXAS, ephemeral=True)
+            await so_para_quem_pediu(interaction, ERRO_TAXAS)
             return
         guild_tax, vendor_tax = taxas
         guild_cut, vendor_cut, net = calcular_liquido(valor_total, reparo, guild_tax, vendor_tax)
 
         if net <= 0:
-            await interaction.followup.send('❌ Valor líquido negativo!', ephemeral=True)
+            await so_para_quem_pediu(interaction, '❌ Valor líquido negativo!')
             return
 
         distribution = _calc_distribution(participants, net)

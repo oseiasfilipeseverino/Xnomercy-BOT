@@ -227,3 +227,25 @@ async def log_channel(guild, message: str):
             await ch.send(message, allowed_mentions=SEM_MENCOES)
     except Exception as e:
         print(f'[log_channel] falha ao postar log: {e}', file=sys.stderr)
+
+
+async def so_para_quem_pediu(interaction, texto: str):
+    """Recusa ou erro só para quem usou o comando (UX-1, revisão de dezembro).
+
+    Depois de um defer público, a 1ª mensagem do followup edita o "pensando..." e
+    fica com a visibilidade do defer: o Discord ignora o ephemeral dela. Por isso o
+    "pensando..." é apagado antes, e a mensagem sai nova, só para a pessoa. Sem
+    defer, responde direto, só para a pessoa.
+
+    Use só enquanto nada foi mandado depois do defer: apagar a resposta original
+    depois de um followup apagaria uma mensagem de verdade.
+    """
+    if not interaction.response.is_done():
+        await interaction.response.send_message(texto, ephemeral=True, allowed_mentions=SEM_MENCOES)
+        return
+    try:
+        await interaction.delete_original_response()
+    except discord.HTTPException as e:
+        # Sem apagar, o followup abaixo edita o "pensando..." e sai público, como antes.
+        print(f'[so_para_quem_pediu] não apaguei o "pensando...": {e!r}', file=sys.stderr)
+    await interaction.followup.send(texto, ephemeral=True, allowed_mentions=SEM_MENCOES)

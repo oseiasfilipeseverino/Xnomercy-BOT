@@ -140,12 +140,16 @@ class Follow:
 
 async def defer(**kw): pass
 
+
+async def apagar_original(): pass
+
 orig_thread = database.get_scheduled_event_by_thread_any_status
 database.get_scheduled_event_by_thread_any_status = lambda t: {'id': 1, 'title': 'CTA', 'slots': '[{"name":"Tank"}]',
                                                                'status': 'waiting'}
 canal_t = object.__new__(se.discord.Thread)   # o comando só roda dentro de tópico
 canal_t.id = 4
-inter = types.SimpleNamespace(channel=canal_t, response=types.SimpleNamespace(defer=defer), followup=Follow())
+inter = types.SimpleNamespace(channel=canal_t, response=types.SimpleNamespace(defer=defer, is_done=lambda: True),
+                              followup=Follow(), delete_original_response=apagar_original)
 asyncio.run(se.ScheduledEventsCog.conferencia.callback(cog, inter, False))
 database.get_scheduled_event_by_thread_any_status = orig_thread
 checar(respostas and 'Falha' in str(respostas[-1][0]) and 'embed' not in respostas[-1][1],

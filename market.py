@@ -14,6 +14,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import database
+from discord_utils import so_para_quem_pediu
 
 CITY_LABELS = {
     'Caerleon': 'Caerleon', 'Martlock': 'Martlock', 'Thetford': 'Thetford',
@@ -195,7 +196,8 @@ class MarketCog(commands.Cog):
         # qualquer entrada que não fosse exatamente um unique_name.
         rows = await database.run_db(_search_items, item, limit=1)
         if not rows:
-            await interaction.followup.send(f'❌ Nenhum item encontrado pra "{item}".')
+            # O preço achado é público; o "não achei", só para quem pediu (UX-1).
+            await so_para_quem_pediu(interaction, f'❌ Nenhum item encontrado pra "{item}".')
             return
         uid, name_pt, tier = rows[0]
 
@@ -207,7 +209,8 @@ class MarketCog(commands.Cog):
             prices = await database.run_db(_get_prices, uid, max_age_minutes=1440)
             stale = bool(prices)
         if not prices:
-            await interaction.followup.send(
+            await so_para_quem_pediu(
+                interaction,
                 f'⚠️ Sem preço em cache pra **{name_pt}** (T{tier}) nas últimas 24h. '
                 f'Pode ser um item de pouco giro — tente ver no site.')
             return

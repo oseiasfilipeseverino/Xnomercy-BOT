@@ -351,10 +351,56 @@ def init_db():
         c.execute('INSERT INTO welcome_config (id,title,message) VALUES (1,%s,%s) ON CONFLICT (id) DO NOTHING',
                   ('Bem-vindo a XnoMercy!', 'Ola {nome}! Bem-vindo ao servidor da guild **XnoMercy** no Albion Online!\n\nUse /meu-saldo para consultar seu saldo.\n\nNo Mercy, No Retreat!'))
 
+        garantir_contador_eventos(c)
+        encerrar_eventos_bug_d1(c)
+
         conn.commit()
         print('[DB] PostgreSQL inicializado!')
     finally:
         release(conn)
+
+
+# ── BUG-D1 (revisão de dezembro) ───────────────────────────────────────────────
+# Os eventos do bot (events) e os do site (scheduled_events) guardam os
+# participantes na mesma tabela, event_participants, só pelo número: quem recebeu
+# no split do evento #7 do site virava participante do evento #7 do bot. Os do bot
+# passam a nascer a partir de 1.000.000, longe dos números do site.
+INICIO_EVENTOS_BOT = 1_000_000
+# Os 9 eventos do bot que ainda aceitavam /depositar_evento em 19/12/2026, todos
+# com o número de um evento do site que tem participantes. Decisão da liderança
+# em 20/12: encerrar sem depósito.
+EVENTOS_ENCERRADOS_BUG_D1 = (1, 4, 8, 11, 14, 15, 16, 17, 18)
+
+
+def garantir_contador_eventos(c):
+    """Roda a cada boot: uma restauração (setval no maior id da cópia) traria o
+    contador de volta para perto dos números do site."""
+    c.execute("SELECT pg_get_serial_sequence('events', 'id')")
+    linha = c.fetchone()
+    seq = linha[0] if linha else None
+    if not seq:
+        print('[DB] events.id sem contador (sequence): não consegui garantir o início em '
+              f'{INICIO_EVENTOS_BOT} (BUG-D1)', file=sys.stderr)
+        return
+    c.execute(f'SELECT last_value, is_called FROM {seq}')   # o nome vem do catálogo
+    ultimo, chamado = c.fetchone()
+    proximo = ultimo + 1 if chamado else ultimo
+    c.execute('SELECT COALESCE(MAX(id), 0) FROM events')
+    alvo = max(INICIO_EVENTOS_BOT - 1, c.fetchone()[0])
+    if proximo <= alvo:
+        c.execute('SELECT setval(%s, %s, true)', (seq, alvo))
+        print(f'[DB] contador dos eventos do bot: o próximo é o #{alvo + 1} (BUG-D1)')
+
+
+def encerrar_eventos_bug_d1(c):
+    c.execute("UPDATE events SET status='closed', approved_by=%s, approved_at=%s "
+              "WHERE id = ANY(%s) AND status IN ('active', 'finished') RETURNING id",
+              ('encerrado sem depósito (revisão 12/2026, BUG-D1)', datetime.now().isoformat(),
+               list(EVENTOS_ENCERRADOS_BUG_D1)))
+    ids = sorted(r[0] for r in c.fetchall())
+    if ids:
+        print(f'[DB] {len(ids)} evento(s) antigo(s) do bot encerrado(s) sem depósito (BUG-D1): '
+              + ', '.join(f'#{i}' for i in ids))
 
 
 # ── Config ─────────────────────────────────────────────────────────────────────

@@ -518,10 +518,10 @@ class EnergyNotifications(commands.Cog):
                 return  # já enviado essa semana
 
             msg = (
-                "**Cobranca Semanal de Energia -- XnoMercy**\n\n"
-                "Ola {player}, voce tem uma divida de **{divida} energia** com a guild.\n"
-                "Por favor, regularize sua situacao o mais breve possivel.\n\n"
-                "-- Lideranca XnoMercy"
+                "**Cobrança Semanal de Energia — XnoMercy**\n\n"
+                "Olá {player}, você tem uma dívida de **{divida} energia** com a guild.\n"
+                "Por favor, regularize sua situação o mais breve possível.\n\n"
+                "— Liderança XnoMercy"
             )
             sent = await self._send_notifications(msg)
 

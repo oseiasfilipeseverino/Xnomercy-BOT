@@ -118,8 +118,8 @@ class WeeklyReportCog(commands.Cog):
         week_end = now.strftime('%d/%m/%Y')
 
         embed = discord.Embed(
-            title='Relatorio Semanal — XnoMercy',
-            description=f'Periodo: **{week_start}** a **{week_end}**',
+            title='Relatório Semanal — XnoMercy',
+            description=f'Período: **{week_start}** a **{week_end}**',
             color=cores.OURO
         )
 
@@ -130,7 +130,7 @@ class WeeklyReportCog(commands.Cog):
 
         # Financeiro
         fin_text = f'Prata total no banco: **{_ou_indisp(stats.get("total_balance"), fmt)}**\n'
-        fin_text += f'Transacoes: **{_ou_indisp(stats.get("transactions_week"))}**\n'
+        fin_text += f'Transações: **{_ou_indisp(stats.get("transactions_week"))}**\n'
         fin_text += f'Prata movimentada: **{_ou_indisp(stats.get("silver_moved"), fmt)}**'
         embed.add_field(name='Financeiro', value=fin_text, inline=True)
 
@@ -143,11 +143,11 @@ class WeeklyReportCog(commands.Cog):
                 f'**{medals[i]}** {p["name"]} — {p["count"]} eventos'
                 for i, p in enumerate(stats['top_participants'][:5])
             ])
-            embed.add_field(name='Top Participacao', value=tp_text, inline=True)
+            embed.add_field(name='Top Participação', value=tp_text, inline=True)
         elif stats.get('top_participants') is None:
-            embed.add_field(name='Top Participacao', value='indisponível', inline=True)
+            embed.add_field(name='Top Participação', value='indisponível', inline=True)
         else:
-            embed.add_field(name='Top Participacao', value='Nenhum evento esta semana', inline=True)
+            embed.add_field(name='Top Participação', value='Nenhum evento esta semana', inline=True)
 
         # Top saldos
         if stats.get('top_balances'):
@@ -171,7 +171,7 @@ class WeeklyReportCog(commands.Cog):
             ])
             embed.add_field(name='Devedores de Energia', value=de_text, inline=False)
 
-        embed.set_footer(text='XnoMercy Guild | Relatorio automatico semanal')
+        embed.set_footer(text='XnoMercy Guild | Relatório automático semanal')
         return embed
 
     @tasks.loop(hours=1)

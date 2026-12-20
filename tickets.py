@@ -477,8 +477,8 @@ class TicketButton(discord.ui.Button):
 
         title   = ticket_msg['title']   if ticket_msg else f"{cfg['emoji']} {cfg['label']} | XnoMercy"
         message = ticket_msg['message'] if ticket_msg else (
-            'Ticket aberto! A lideranca vai atender em breve.\n\n'
-            '_(Mensagem padrao deste ticket nao configurada -- avise a lideranca '
+            'Ticket aberto! A liderança vai atender em breve.\n\n'
+            '_(Mensagem padrão deste ticket não configurada — avise a liderança '
             'para ajustar em /configurar_ticket.)_'
         )
         embed = discord.Embed(title=title, description=message, color=cfg['color'])
@@ -508,7 +508,7 @@ class TicketButton(discord.ui.Button):
             try:
                 await interaction.followup.send(
                     f'⚠️ Ticket criado em {ch.mention}, mas houve um erro ao postar a mensagem inicial. '
-                    f'Avise a lideranca.', ephemeral=True)
+                    f'Avise a liderança.', ephemeral=True)
             except Exception:
                 pass
  

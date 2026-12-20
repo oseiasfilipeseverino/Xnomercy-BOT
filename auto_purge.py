@@ -290,7 +290,7 @@ class AutoPurgeCog(commands.Cog):
             loop = asyncio.get_event_loop()
             guild_id = await loop.run_in_executor(None, self._get_albion_guild_id)
             if not guild_id:
-                await self._avisar_parado('nao consegui descobrir o id da guild')
+                await self._avisar_parado('não consegui descobrir o id da guild')
                 return
 
             # {minusculo: nome original}. O `in` continua funcionando igual
@@ -299,7 +299,7 @@ class AutoPurgeCog(commands.Cog):
             nomes_albion = await loop.run_in_executor(
                 None, self._get_guild_members_albion, guild_id)
             if nomes_albion is None:
-                await self._avisar_parado('a API do Albion nao respondeu')
+                await self._avisar_parado('a API do Albion não respondeu')
                 return
             albion_members = nomes_albion
 
@@ -400,7 +400,7 @@ class AutoPurgeCog(commands.Cog):
                 else:
                     detalhe = (f'a lista veio com {len(albion_members)} nomes, mas a guild tem '
                                f'{oficial} membros oficialmente' if oficial
-                               else 'nao deu pra conferir a contagem oficial da guild')
+                               else 'não deu pra conferir a contagem oficial da guild')
                     print(f'[auto_purge] ABORTADO: {len(to_purge)} de {checked} membros seriam '
                           f'rebaixados de uma vez e {detalhe} — parece falha da API, nao '
                           f'saida real. Nada foi alterado.')
@@ -410,10 +410,10 @@ class AutoPurgeCog(commands.Cog):
                             ch = discord_guild.get_channel(int(ch_id))
                             if ch:
                                 await ch.send(
-                                    f'⚠️ **Auto-Purge abortado por seguranca:** a API do Albion indicou que '
-                                    f'**{len(to_purge)} de {checked}** membros teriam saido da guild de uma vez, '
-                                    f'e {detalhe}. Isso quase sempre e falha da API, entao nenhum cargo foi '
-                                    f'alterado — o proximo ciclo confere de novo.',
+                                    f'⚠️ **Auto-Purge abortado por segurança:** a API do Albion indicou que '
+                                    f'**{len(to_purge)} de {checked}** membros teriam saído da guild de uma vez, '
+                                    f'e {detalhe}. Isso quase sempre é falha da API, então nenhum cargo foi '
+                                    f'alterado — o próximo ciclo confere de novo.',
                                     allowed_mentions=SEM_MENCOES)
                     except Exception:
                         pass
@@ -431,10 +431,10 @@ class AutoPurgeCog(commands.Cog):
                         if ch:
                             lista = ', '.join(m.mention for m, _ in nao_verificaveis[:15])
                             await ch.send(
-                                f'ℹ️ **Auto-Purge:** nao deu pra conferir na API do Albion o apelido de '
+                                f'ℹ️ **Auto-Purge:** não deu pra conferir na API do Albion o apelido de '
                                 f'{lista}. **Nenhum cargo foi alterado.** O apelido precisa ser '
                                 f'`[NM] NomeDaConta` — emoji ou texto extra depois do nome impede a '
-                                f'conferencia (nome de conta do Albion nao tem emoji nem espaco).',
+                                f'conferência (nome de conta do Albion não tem emoji nem espaço).',
                                 allowed_mentions=SEM_MENCOES)
                 except Exception:
                     pass
@@ -459,8 +459,8 @@ class AutoPurgeCog(commands.Cog):
                         sobra = len(apelidos_divergentes) - 15
                         rodape = (f'{quebra}_e mais {sobra}_' if sobra > 0 else '')
                         await ch.send(
-                            'ℹ️ **Apelidos pra arrumar** — estas pessoas ESTAO na '
-                            'guild, mas o apelido do Discord nao bate com o nome do '
+                            'ℹ️ **Apelidos pra arrumar** — estas pessoas ESTÃO na '
+                            'guild, mas o apelido do Discord não bate com o nome do '
                             'Albion. **Nenhum cargo foi alterado.**'
                             + quebra + quebra + linhas_aviso + rodape + quebra + quebra
                             + 'Ajustando o apelido, o auto-purge volta a conferir sozinho.',
@@ -494,8 +494,8 @@ class AutoPurgeCog(commands.Cog):
                 confirmacao = await loop.run_in_executor(
                     None, self._get_guild_members_albion, guild_id)
                 if confirmacao is None or len(confirmacao) < MIN_MEMBERS_SANITY:
-                    motivo = ('a API nao respondeu' if confirmacao is None
-                              else f'a API devolveu so {len(confirmacao)} membro(s)')
+                    motivo = ('a API não respondeu' if confirmacao is None
+                              else f'a API devolveu só {len(confirmacao)} membro(s)')
                     print(f'[auto_purge] ABORTADO na confirmacao: {motivo}. '
                           f'Nenhum cargo alterado — os strikes ficam e o proximo '
                           f'ciclo tenta de novo.')
@@ -504,9 +504,9 @@ class AutoPurgeCog(commands.Cog):
                         ch = discord_guild.get_channel(int(ch_id)) if ch_id else None
                         if ch:
                             await ch.send(
-                                f'⚠️ **Auto-Purge nao rebaixou ninguem:** ia rebaixar '
+                                f'⚠️ **Auto-Purge não rebaixou ninguém:** ia rebaixar '
                                 f'**{len(to_purge)}** pessoa(s), mas na hora de confirmar '
-                                f'{motivo}. Nada foi alterado — o proximo ciclo confere de novo.',
+                                f'{motivo}. Nada foi alterado — o próximo ciclo confere de novo.',
                                 allowed_mentions=SEM_MENCOES)
                     except Exception as e:
                         print(f'[auto_purge] nao consegui avisar sobre a confirmacao: {e!r}', file=sys.stderr)
@@ -534,8 +534,8 @@ class AutoPurgeCog(commands.Cog):
                         if ch:
                             await ch.send(
                                 f'ℹ️ **Auto-Purge:** {len(sobreviventes)} pessoa(s) '
-                                f'reapareceram na confirmacao e NAO foram rebaixadas '
-                                f'({nomes}). A primeira consulta a API veio incompleta.',
+                                f'reapareceram na confirmação e NÃO foram rebaixadas '
+                                f'({nomes}). A primeira consulta à API veio incompleta.',
                                 allowed_mentions=SEM_MENCOES)
                     except Exception as e:
                         print(f'[auto_purge] nao consegui avisar sobre reaparecidos: {e!r}', file=sys.stderr)
@@ -604,7 +604,7 @@ class AutoPurgeCog(commands.Cog):
             if len(changed) > 15:
                 embed.add_field(name='...', value=f'E mais {len(changed) - 15}', inline=False)
 
-            embed.set_footer(text='XnoMercy Auto-Purge | Verificacao a cada 6h')
+            embed.set_footer(text='XnoMercy Auto-Purge | Verificação a cada 6h')
             await channel.send(embed=embed)
 
         except Exception as e:

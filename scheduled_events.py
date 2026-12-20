@@ -26,11 +26,11 @@ import re
 BRT = timezone(timedelta(hours=-3))
 
 # Nome de tópico no Discord: no máximo 100 caracteres. O site aceita título de
-# até 120, e com " -- Inscricoes" (14) qualquer título acima de 86 fazia o
+# até 120, e com " -- Inscrições" (14) qualquer título acima de 86 fazia o
 # create_thread falhar DEPOIS do ping: o evento voltava pra pending_post e o
 # @everyone saía de novo a cada 10s, sem fim (revisão de 29/10, B-01).
 LIM_NOME_TOPICO = 100
-SUFIXO_TOPICO = " -- Inscricoes"
+SUFIXO_TOPICO = " -- Inscrições"
 # Teto de pings por evento quando o post falha depois de pingar: a partir daí
 # as novas tentativas saem sem ping.
 MAX_PINGS_POST = 1
@@ -45,8 +45,8 @@ _SLOT_COM_ALVO = re.compile(r'\s*(-\d+)\s+<@!?(\d+)>\s*')
 
 INSTRUCTIONS = (
     "📋 **Como participar:**\n"
-    "> Digite o **numero** do slot para entrar (ex: `3`)\n"
-    "> Digite o numero **negativo** para sair (ex: `-3`)\n"
+    "> Digite o **número** do slot para entrar (ex: `3`)\n"
+    "> Digite o número **negativo** para sair (ex: `-3`)\n"
     "> Cada player pode ter apenas **1 slot**"
 )
 
@@ -169,13 +169,13 @@ class ScheduledEventsCog(commands.Cog):
     # ── Conferencia de quem fechou ────────────────────────────────────────────
     @app_commands.command(
         name='conferencia',
-        description='Confere quem fechou os slots do evento deste topico.')
+        description='Confere quem fechou os slots do evento deste tópico.')
     @app_commands.describe(
-        publico='Posta a conferencia no topico pra todos verem (padrao: so voce ve)')
+        publico='Posta a conferência no tópico pra todos verem (padrão: só você vê)')
     async def conferencia(self, interaction: discord.Interaction, publico: bool = False):
         if not isinstance(interaction.channel, discord.Thread):
             await interaction.response.send_message(
-                '❌ Use este comando dentro do topico do evento.', ephemeral=True)
+                '❌ Use este comando dentro do tópico do evento.', ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=not publico)
@@ -190,7 +190,7 @@ class ScheduledEventsCog(commands.Cog):
             return
 
         if not event:
-            await so_para_quem_pediu(interaction, '❌ Este topico nao pertence a nenhum evento.')
+            await so_para_quem_pediu(interaction, '❌ Este tópico não pertence a nenhum evento.')
             return
 
         try:
@@ -215,7 +215,7 @@ class ScheduledEventsCog(commands.Cog):
                 vazios.append('**' + str(i) + '.** ' + nome_slot)
 
         embed = discord.Embed(
-            title='📋 Conferencia — ' + str(event.get('title', 'Evento')),
+            title='📋 Conferência — ' + str(event.get('title', 'Evento')),
             description='**' + str(len(fechados)) + '/' + str(len(slots)) + '** slots fechados',
             color=cores.VERDE if not vazios else cores.OURO,
         )
@@ -231,7 +231,7 @@ class ScheduledEventsCog(commands.Cog):
 
         status = str(event.get('status', ''))
         if status in ('finished', 'cancelled', 'split_done'):
-            embed.set_footer(text='Evento encerrado (status: ' + status + ') — inscricoes fechadas')
+            embed.set_footer(text='Evento encerrado (status: ' + status + ') — inscrições fechadas')
 
         # Menções dentro de embed não pingam ninguém (o Discord só notifica pelo
         # `content`), então a conferência pública não vira spam de ping.
@@ -423,10 +423,10 @@ class ScheduledEventsCog(commands.Cog):
               + str(antes) + " -> " + str(depois) + " inscricao(oes)")
 
         try:
-            aviso = ("🔓 **Inscricoes reabertas!** Pode digitar o numero do slot de novo.")
+            aviso = ("🔓 **Inscrições reabertas!** Pode digitar o número do slot de novo.")
             if novos:
-                aviso += ("\n✅ " + str(novos) + " inscricao(oes) que tinham sido perdidas "
-                          "foram recuperadas do historico.")
+                aviso += ("\n✅ " + str(novos) + " inscrição(ões) que tinham sido perdidas "
+                          "foram recuperadas do histórico.")
             await thread.send(aviso, allowed_mentions=SEM_MENCOES)
         except Exception as e:
             print("[reopen] Evento " + str(event_id) + " falha ao avisar no topico: " + repr(e), file=sys.stderr)
@@ -580,9 +580,9 @@ class ScheduledEventsCog(commands.Cog):
                 print(f"[slots] get_player_slot: {e!r}", file=sys.stderr)
                 current = None
             if current is None:
-                texto = "Voce ja esta em outro slot deste evento. Saia dele primeiro (numero negativo)."
+                texto = "Você já está em outro slot deste evento. Saia dele primeiro (número negativo)."
             else:
-                texto = ("Voce ja esta no slot **" + str(current) + "**. Digite **-"
+                texto = ("Você já está no slot **" + str(current) + "**. Digite **-"
                          + str(current) + "** para sair primeiro.")
             reply = await message.reply(texto, mention_author=False)
             await asyncio.sleep(8)
@@ -595,12 +595,12 @@ class ScheduledEventsCog(commands.Cog):
             # falha de banco NAO pode virar "ocupado" — o jogador ficaria
             # tentando outro slot achando que o problema e' ele
             await message.reply(
-                "Nao consegui registrar agora (falha no banco). Tente de novo em instantes.",
+                "Não consegui registrar agora (falha no banco). Tente de novo em instantes.",
                 mention_author=False
             )
             return False
         else:
-            reply = await message.reply("Slot **" + str(abs_num) + "** ja esta ocupado!", mention_author=False)
+            reply = await message.reply("Slot **" + str(abs_num) + "** já está ocupado!", mention_author=False)
             await asyncio.sleep(6)
             try: await reply.delete()
             except Exception: pass
@@ -674,7 +674,7 @@ class ScheduledEventsCog(commands.Cog):
             await self._confirmar(message, "👋", f"👋 **{message.author.display_name}** saiu do slot **{abs_num}**.")
         else:
             await self._responder_e_limpar(
-                message, f"Voce nao esta no slot **{abs_num}**.")
+                message, f"Você não está no slot **{abs_num}**.")
             return False
         return True
 
@@ -723,7 +723,7 @@ class ScheduledEventsCog(commands.Cog):
             print("[slots] ERRO DB: " + repr(db_err), file=sys.stderr)
             try:
                 reply = await message.reply(
-                    "⚠️ Falha ao registrar seu slot agora. **Digite o numero de novo.**",
+                    "⚠️ Falha ao registrar seu slot agora. **Digite o número de novo.**",
                     mention_author=False)
                 await asyncio.sleep(10)
                 try: await reply.delete()
@@ -751,8 +751,8 @@ class ScheduledEventsCog(commands.Cog):
             print("[slots] Evento " + str(encerrado["id"]) + " ENCERRADO (status="
                   + str(encerrado.get("status")) + ") — inscricao recusada")
             reply = await message.reply(
-                "🔒 As inscricoes de **" + str(encerrado.get("title", "evento"))
-                + "** ja foram encerradas, seu numero nao foi registrado.",
+                "🔒 As inscrições de **" + str(encerrado.get("title", "evento"))
+                + "** já foram encerradas, seu número não foi registrado.",
                 mention_author=False
             )
             await asyncio.sleep(10)
@@ -766,7 +766,7 @@ class ScheduledEventsCog(commands.Cog):
         abs_num = abs(num)
 
         if abs_num < 1 or abs_num > len(slots):
-            reply = await message.reply("Slot invalido. Escolha entre 1 e " + str(len(slots)) + ".", mention_author=False)
+            reply = await message.reply("Slot inválido. Escolha entre 1 e " + str(len(slots)) + ".", mention_author=False)
             await asyncio.sleep(6)
             try: await reply.delete()
             except Exception: pass
@@ -924,11 +924,11 @@ class ScheduledEventsCog(commands.Cog):
             site_url = await database.run_db(database.get_config, "site_url") or ""
 
             desc = (
-                emoji + " **" + event["title"] + "** comeca em **" + str(minutes) + " minutos!**\n\n"
+                emoji + " **" + event["title"] + "** começa em **" + str(minutes) + " minutos!**\n\n"
                 "Confirme seu slot antes de iniciar! ⚔️"
             )
             if thread_link:
-                desc += "\n🔗 [Acessar topico de inscricao](" + thread_link + ")"
+                desc += "\n🔗 [Acessar tópico de inscrição](" + thread_link + ")"
             if site_url:
                 desc += "\n🌐 [Site da guild](" + site_url + ")"
 

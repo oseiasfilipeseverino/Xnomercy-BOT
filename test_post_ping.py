@@ -100,8 +100,8 @@ async def rodar():
     checar(pings == 1, f'5 tentativas, o @everyone sai uma vez só ({pings})')
     checar(all(c[2].apagada for c in canal.enviadas), 'mensagem órfã de cada tentativa é apagada')
     checar(status == ['pending_post'] * 5, f'continua tentando postar ({status})')
-    nt = getattr(se, 'nome_do_topico', lambda t: t + ' -- Inscricoes')
-    checar(nt('A' * 300).endswith(' -- Inscricoes') and len(nt('A' * 300)) == 100,
+    nt = getattr(se, 'nome_do_topico', lambda t: t + ' -- Inscrições')
+    checar(nt('A' * 300).endswith(' -- Inscrições') and len(nt('A' * 300)) == 100,
            'nome do tópico nunca passa de 100')
 
 

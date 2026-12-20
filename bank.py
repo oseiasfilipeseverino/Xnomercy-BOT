@@ -236,7 +236,7 @@ class BankCog(commands.Cog):
             print(f'[bank] erro ao ler saldo de {user.id}: {e!r}', file=sys.stderr)
             # O saldo é público (decisão de 20/12); o erro, só para quem pediu (UX-1).
             await so_para_quem_pediu(
-                interaction, '⚠️ Nao consegui consultar o saldo agora. Tente de novo em instantes.')
+                interaction, '⚠️ Não consegui consultar o saldo agora. Tente de novo em instantes.')
             return
         rank    = await database.run_db(database.get_player_rank, str(user.id))
 
@@ -455,7 +455,7 @@ class BankCog(commands.Cog):
         except Exception as e:
             print(f'[bank] erro ao ler saldo de {usuario.id}: {e!r}', file=sys.stderr)
             await interaction.followup.send(
-                '⚠️ Nao consegui consultar o saldo agora. Tente de novo em instantes.',
+                '⚠️ Não consegui consultar o saldo agora. Tente de novo em instantes.',
                 ephemeral=True)
             return
         rank    = await database.run_db(database.get_player_rank, str(usuario.id))
@@ -893,8 +893,8 @@ class BankCog(commands.Cog):
         name='extrato_dia',
         description='Extrato dos eventos depositados no dia. (Staff e acima)')
     @app_commands.describe(
-        dias_atras='0 = hoje, 1 = ontem, e assim por diante (padrao: hoje)',
-        publico='Posta no canal pra todos verem (padrao: so voce ve)')
+        dias_atras='0 = hoje, 1 = ontem, e assim por diante (padrão: hoje)',
+        publico='Posta no canal pra todos verem (padrão: só você vê)')
     async def extrato_dia(self, interaction: discord.Interaction,
                           dias_atras: int = 0, publico: bool = False):
         """Extrato do dia sem precisar consultar o banco na mão.
@@ -960,7 +960,7 @@ class BankCog(commands.Cog):
                     f'{m["pessoas"]:2} pessoa(s) · **{fmt(m["total"])}**' for m in mov),
                 inline=False)
 
-        embed.set_footer(text='Horario de Brasilia · XnoMercy Guild')
+        embed.set_footer(text='Horário de Brasília · XnoMercy Guild')
         await interaction.followup.send(embed=embed, ephemeral=not publico)
 
     # ── /mover_todos ───────────────────────────────────────────────────────────

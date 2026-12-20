@@ -111,13 +111,13 @@ checar(st['transactions_week'] == 135 and st['events_week'] == 54,
        'as depois dela não se perdem (rollback da transação abortada)')
 emb = cog._build_report(st)
 campos = {f.name: f.value for f in emb.fields}
-checar(campos.get('Top Participacao') == 'indisponível', 'o relatório diz "indisponível", não "Nenhum evento"')
+checar(campos.get('Top Participação') == 'indisponível', 'o relatório diz "indisponível", não "Nenhum evento"')
 checar('**54**' in campos.get('Eventos', ''), 'e mostra os eventos que deram certo')
 
 st = coletar(quebra='FROM transactions')
 emb = cog._build_report(st)
 fin = {f.name: f.value for f in emb.fields}.get('Financeiro', '')
-checar('Transacoes: **indisponível**' in fin and 'Prata movimentada: **indisponível**' in fin,
+checar('Transações: **indisponível**' in fin and 'Prata movimentada: **indisponível**' in fin,
        'transações que falham: "indisponível", nunca 0')
 
 print('\n-- afericao')

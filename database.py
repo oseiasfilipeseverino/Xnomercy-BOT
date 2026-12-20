@@ -332,9 +332,9 @@ def init_db():
             c.execute('INSERT INTO permissions (permission,role_name) VALUES (%s,%s) ON CONFLICT DO NOTHING', (perm, role))
 
         for t, title, msg in [
-            ('recrutamento','Recrutamento XnoMercy','Bem-vindo ao recrutamento!\n\n1. Nick no Albion\n2. Build principal\n3. Experiencia com HCE/ZvZ/Raid\n4. Por que quer entrar na XnoMercy?'),
-            ('suporte','Suporte XnoMercy','Ticket de suporte aberto!\n\nDescreva seu problema. Um membro da lideranca ira te ajudar!'),
-            ('saque','Solicitar Saque','Solicitacao de saque!\n\n1. Nick no Albion\n2. Valor que deseja sacar\n3. Como prefere receber\n\nUse /meu-saldo para ver seu saldo.'),
+            ('recrutamento','Recrutamento XnoMercy','Bem-vindo ao recrutamento!\n\n1. Nick no Albion\n2. Build principal\n3. Experiência com HCE/ZvZ/Raid\n4. Por que quer entrar na XnoMercy?'),
+            ('suporte','Suporte XnoMercy','Ticket de suporte aberto!\n\nDescreva seu problema. Um membro da liderança irá te ajudar!'),
+            ('saque','Solicitar Saque','Solicitação de saque!\n\n1. Nick no Albion\n2. Valor que deseja sacar\n3. Como prefere receber\n\nUse /meu-saldo para ver seu saldo.'),
             # 2ª mensagem do ticket de recrutamento (vai logo depois do painel).
             # Editável no /configurar_ticket "Recrutamento (2ª mensagem)"; "-" desliga.
             # Texto da liderança (26/11).
@@ -349,7 +349,7 @@ def init_db():
             c.execute('INSERT INTO ticket_messages (ticket_type,title,message) VALUES (%s,%s,%s) ON CONFLICT (ticket_type) DO NOTHING', (t, title, msg))
 
         c.execute('INSERT INTO welcome_config (id,title,message) VALUES (1,%s,%s) ON CONFLICT (id) DO NOTHING',
-                  ('Bem-vindo a XnoMercy!', 'Ola {nome}! Bem-vindo ao servidor da guild **XnoMercy** no Albion Online!\n\nUse /meu-saldo para consultar seu saldo.\n\nNo Mercy, No Retreat!'))
+                  ('Bem-vindo à XnoMercy!', 'Olá {nome}! Bem-vindo ao servidor da guild **XnoMercy** no Albion Online!\n\nUse /meu-saldo para consultar seu saldo.\n\nNo Mercy, No Retreat!'))
 
         garantir_contador_eventos(c)
         encerrar_eventos_bug_d1(c)

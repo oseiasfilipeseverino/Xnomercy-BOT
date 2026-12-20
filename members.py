@@ -170,9 +170,9 @@ class MembersCog(commands.Cog):
         except Exception as e:
             print(f'[members] ERRO ao ler saldo de {member.display_name} na saida: {e!r}', file=sys.stderr)
             await _log(member.guild,
-                       f'⚠️ **{member.display_name}** saiu do servidor, mas nao consegui '
-                       f'consultar o saldo dele (falha no banco). **Confiram na mao** — '
-                       f'se tinha prata, o confisco NAO foi aberto.')
+                       f'⚠️ **{member.display_name}** saiu do servidor, mas não consegui '
+                       f'consultar o saldo dele (falha no banco). **Confiram na mão** — '
+                       f'se tinha prata, o confisco NÃO foi aberto.')
             return
 
         if balance <= 0:

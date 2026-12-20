@@ -84,6 +84,7 @@ async def atualizar_lista(guild, **kw):
 
 regear.log_channel = log_channel
 regear.atualizar_lista = atualizar_lista
+regear.pedir_lista = lambda guild: None     # redesenho à parte (OPS-05): test_regear_lista
 
 
 async def dm(*a, **kw):

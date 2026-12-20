@@ -276,6 +276,10 @@ for nome in ('get_pedido', 'get_itens', 'aprovar', 'pagar', 'enviar', 'nomes_pt'
 database.get_config = fake('get_config')
 R.precos_lymhurst = lambda ids: precos
 logs = []
+# A lista de compras é redesenhada à parte, um tempo depois (OPS-05): aqui só
+# conta quem pediu o redesenho (o redesenho em si é testado em test_regear_lista).
+listas_pedidas = []
+R.pedir_lista = lambda g: listas_pedidas.append(g)
 
 
 async def log_channel(guild, msg):
@@ -532,30 +536,31 @@ async def rodar():
     R.concluir_pagos_pelo_site = fake('concluir_pagos_pelo_site')
     estado['concluir_pagos_pelo_site'] = [dict(pedido, status='pago', pago_por='Pagador')]
     canal = Canal()
-    canal.guild = types.SimpleNamespace(get_member=lambda x: None, get_channel=lambda x: None)
+    canal.guild = types.SimpleNamespace(id=1, get_member=lambda x: None, get_channel=lambda x: None)
     R.pedidos_em_aberto = fake('pedidos_em_aberto')
     estado['pedidos_em_aberto'] = []
     cog = R.RegearCog.__new__(R.RegearCog)
-    cog.bot = types.SimpleNamespace(get_channel=lambda cid: canal if cid == 9 else None)
+    cog.bot = types.SimpleNamespace(get_channel=lambda cid: canal if cid == 9 else None, guilds=[canal.guild])
+    listas_pedidas.clear()
     await R.RegearCog.pagos_no_site.coro(cog)
     checar(any('<@111>' in (m or '') and 'baú da ilha da guild em Lymhurst' in (m or '') for m in canal.msgs),
            'pago no site: o bot avisa o player no ticket')
     checar(arquivados and arquivados[-1] is canal, 'pago no site também fecha o ticket')
+    checar(listas_pedidas == [canal.guild], f'e pede a lista de compras uma vez, no fim ({listas_pedidas})')
     estado['concluir_pagos_pelo_site'] = []
     canal.msgs.clear()
+    listas_pedidas.clear()
     await R.RegearCog.pagos_no_site.coro(cog)
     checar(not canal.msgs, 'nada pago no site: o laço não manda nada')
+    checar(not listas_pedidas, 'nem mexe na lista de compras')
 
     # Editado no site (17/11): confere digitados, refaz a lista e o pedido no ticket.
     feitos = []
-    orig = (R.atualizar_lista, R.atualizar_carrinho, R.resolver_digitados)
-
-    async def lista_fake(g, logar=False):
-        feitos.append(('lista', g))
+    orig = (R.pedir_lista, R.atualizar_carrinho, R.resolver_digitados)
 
     async def carrinho_fake(c, pid):
         feitos.append(('carrinho', c, pid))
-    R.atualizar_lista, R.atualizar_carrinho = lista_fake, carrinho_fake
+    R.pedir_lista, R.atualizar_carrinho = (lambda g: feitos.append(('lista', g))), carrinho_fake
     R.resolver_digitados = lambda: feitos.append(('resolver',)) or (0, [])
     R.pedidos_aprovados = lambda: [(5, '9')]
     cog.bot = types.SimpleNamespace(get_channel=lambda cid: canal if cid == 9 else None, guilds=['G'])
@@ -569,7 +574,7 @@ async def rodar():
     await cog._editados_no_site()
     checar(('resolver',) in feitos and ('lista', 'G') in feitos and ('carrinho', canal, 5) in feitos,
            f'edição no site: confere digitados, refaz a lista e o pedido no ticket ({feitos})')
-    R.atualizar_lista, R.atualizar_carrinho, R.resolver_digitados = orig
+    R.pedir_lista, R.atualizar_carrinho, R.resolver_digitados = orig
     estado['get_config'] = ''
 
     # Ticket parado: lembra em 24h, fecha em 48h.

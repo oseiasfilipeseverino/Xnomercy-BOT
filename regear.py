@@ -44,6 +44,8 @@ LOCAL_BAU = 'no baú da ilha da guild em Lymhurst'
 SLOTS = (('main_hand', 'Arma'), ('off_hand', 'Off-hand'), ('head', 'Elmo'),
          ('armor', 'Peito'), ('shoes', 'Bota'))
 LISTA_KEY = 'regear_lista_msg'   # "canal:mensagem" da lista de compras
+ESPERA_LISTA = 2.5               # s: pedidos de redesenho nesse intervalo viram uma edição só
+EDICOES_DEMAIS = 30046           # Discord: edições demais em mensagem com mais de 1 hora
 EDITADO_KEY = 'regear_lista_editada'   # hora da última edição de pedido no site
 
 EDITAVEL = ('montando', 'recusado')
@@ -1010,17 +1012,63 @@ async def atualizar_lista(guild, logar=False):
         if logar:
             # Cópia da lista no log ao ligar: dá pra conferir sem abrir o Discord.
             print('[regear] lista de compras:\n' + (embed_lista(agregado).description or ''))
+        msg = canal.get_partial_message(msg_id)   # edita sem ler a mensagem antes
         try:
-            msg = await canal.fetch_message(msg_id)
             await msg.edit(embed=embed_lista(agregado))
         except discord.NotFound:
             # Apagaram a mensagem da lista: posta outra no mesmo canal em vez
             # de parar de atualizar em silêncio (17/11).
-            nova = await canal.send(embed=embed_lista(agregado))
-            await database.run_db(database.set_config, LISTA_KEY, f'{canal.id}:{nova.id}')
+            await _postar_lista_de_novo(canal, agregado)
             print(f'[regear] lista de compras tinha sido apagada; postei outra em #{canal.name}')
+        except discord.HTTPException as e:
+            if e.code != EDICOES_DEMAIS:
+                raise
+            # A mensagem tem mais de 1 hora e o Discord parou de aceitar edições
+            # nela: posta a lista de novo e apaga a velha (OPS-05).
+            await _postar_lista_de_novo(canal, agregado)
+            try:
+                await msg.delete()
+            except discord.HTTPException as e2:
+                print(f'[regear] lista de compras velha não apagada: {e2!r}')
+            print(f'[regear] o Discord recusou editar a lista de compras (edições demais); '
+                  f'postei outra em #{canal.name}')
     except Exception as e:
         print(f'[regear] lista de compras não atualizada: {e!r}')
+
+
+async def _postar_lista_de_novo(canal, agregado):
+    nova = await canal.send(embed=embed_lista(agregado))
+    await database.run_db(database.set_config, LISTA_KEY, f'{canal.id}:{nova.id}')
+
+
+# Redesenho da lista sob pedido (OPS-05, revisão de dezembro). Cada aprovação,
+# pagamento e recusa redesenhava a lista inteira na hora, editando a mesma
+# mensagem: com a staff pagando vários de uma vez, o Discord recusava (30046) e
+# o laço dos pagos ficava parado esperando. Agora os pedidos de ESPERA_LISTA
+# segundos viram uma edição só, feita à parte.
+_lista_agendada = {}    # guild.id -> tarefa do redesenho
+_lista_de_novo = set()  # guild.id que pediu de novo enquanto a lista era redesenhada
+
+
+def pedir_lista(guild):
+    """Agenda um redesenho da lista de compras, se ainda não houver um."""
+    tarefa = _lista_agendada.get(guild.id)
+    if tarefa is not None and not tarefa.done():
+        _lista_de_novo.add(guild.id)
+        return
+    _lista_agendada[guild.id] = asyncio.create_task(_redesenhar_lista(guild))
+
+
+async def _redesenhar_lista(guild):
+    try:
+        while True:
+            await asyncio.sleep(ESPERA_LISTA)
+            _lista_de_novo.discard(guild.id)
+            await atualizar_lista(guild)
+            if guild.id not in _lista_de_novo:
+                return
+    finally:
+        _lista_agendada.pop(guild.id, None)
 
 
 async def calcular_compras(itens):
@@ -1051,7 +1099,7 @@ async def ao_fechar_ticket(channel, guild, quem=None):
         antes = await database.run_db(cancelar_por_canal, channel.id)
         if not antes:
             return
-        await atualizar_lista(guild)
+        pedir_lista(guild)
         if antes in SO_STAFF_FECHA:
             r = await database.run_db(_q, 'SELECT id FROM regear_pedidos WHERE channel_id=%s',
                                       (str(channel.id),), 'one')
@@ -1083,7 +1131,7 @@ async def ao_reabrir_ticket(channel, guild, quem):
                   else 'Confira o pedido antes de enviar.')
     await channel.send(texto, allowed_mentions=SEM_MENCOES)
     await atualizar_carrinho(channel, pid)
-    await atualizar_lista(guild)
+    pedir_lista(guild)
     await log_channel(guild, f'↩️ **{quem}** reabriu {channel.mention}: o pedido de regear #{pid} '
                              f'voltou para **{status}**.')
 
@@ -1213,7 +1261,7 @@ class RegearBotao(discord.ui.DynamicItem[discord.ui.Button],
             await deferida.followup.send('ℹ️ Esse pedido já foi decidido por outra pessoa.', ephemeral=True)
             return
         await atualizar_carrinho(deferida.channel, self.pid)
-        await atualizar_lista(deferida.guild)
+        pedir_lista(deferida.guild)
         # Avisa o player (antes só recusa e pagamento chamavam ele).
         await deferida.channel.send(
             f'✅ <@{pedido["discord_id"]}>, seu regear foi **aprovado** por '
@@ -1237,12 +1285,14 @@ class RegearBotao(discord.ui.DynamicItem[discord.ui.Button],
         await avisar_pago(deferida.channel, deferida.guild, pedido, deferida.user.display_name)
 
 
-async def avisar_pago(channel, guild, pedido, quem):
+async def avisar_pago(channel, guild, pedido, quem, lista=True):
     """Tudo que acontece no Discord quando um regear é pago — pelo botão do
-    ticket ou pelo site (Gestão → Regear, que marca 'pagando' e o bot conclui)."""
+    ticket ou pelo site (Gestão → Regear, que marca 'pagando' e o bot conclui).
+    lista=False: quem chama redesenha a lista uma vez no fim (laço dos pagos)."""
     pid = pedido['id']
     await atualizar_carrinho(channel, pid)
-    await atualizar_lista(guild)
+    if lista:
+        pedir_lista(guild)
     await channel.send(
         f'💰 <@{pedido["discord_id"]}>, seu regear está **{LOCAL_BAU}**! '
         'O ticket foi fechado — o histórico continua aqui.',
@@ -1259,11 +1309,12 @@ async def avisar_pago(channel, guild, pedido, quem):
     await arquivar_ticket(channel, guild)
 
 
-async def avisar_pago_sem_ticket(guild, pedido, quem):
+async def avisar_pago_sem_ticket(guild, pedido, quem, lista=True):
     """Pago no site de um pedido cujo ticket não existe mais (devolvido sem
     ticket, 24/11): o aviso que iria no ticket vai pro canal de logs, e o
     player recebe a DM como sempre."""
-    await atualizar_lista(guild)
+    if lista:
+        pedir_lista(guild)
     membro = guild.get_member(int(pedido['discord_id'])) if str(pedido['discord_id']).isdigit() else None
     if membro:
         try:
@@ -1735,7 +1786,7 @@ class RecusarModal(discord.ui.Modal, title='Recusar regear'):
             await interaction.followup.send('ℹ️ Esse pedido já foi decidido por outra pessoa.', ephemeral=True)
             return
         self.pedido = pedido
-        await atualizar_lista(interaction.guild)
+        pedir_lista(interaction.guild)
         await atualizar_carrinho(interaction.channel, self.pid)
         await interaction.followup.send('Recusado.', ephemeral=True)
         await interaction.channel.send(
@@ -1871,14 +1922,20 @@ class RegearCog(commands.Cog):
                 print(f'[regear] pedido #{pedido["id"]} pago no site, sem ticket: aviso no canal de logs')
                 for g in self.bot.guilds:
                     try:
-                        await avisar_pago_sem_ticket(g, pedido, (pedido['pago_por'] or 'site') + ' (site)')
+                        await avisar_pago_sem_ticket(g, pedido, (pedido['pago_por'] or 'site') + ' (site)',
+                                                     lista=False)
                     except Exception as e:
                         print(f'[regear] aviso do pedido #{pedido["id"]} sem ticket: {e!r}')
                 continue
             try:
-                await avisar_pago(canal, canal.guild, pedido, (pedido['pago_por'] or 'site') + ' (site)')
+                await avisar_pago(canal, canal.guild, pedido, (pedido['pago_por'] or 'site') + ' (site)',
+                                  lista=False)
             except Exception as e:
                 print(f'[regear] aviso do pedido #{pedido["id"]} pago no site: {e!r}')
+        if pedidos:
+            # Uma vez só, no fim da volta (antes era uma edição por pedido pago).
+            for g in self.bot.guilds:
+                pedir_lista(g)
 
     async def _editados_no_site(self):
         """Pedido editado no site (Gestão → Regear → Editar, 17/11): confere as
@@ -1901,7 +1958,7 @@ class RegearCog(commands.Cog):
         except Exception as e:
             print(f'[regear] peças digitadas (edição no site): {e!r}')
         for g in self.bot.guilds:
-            await atualizar_lista(g)
+            pedir_lista(g)
         try:
             abertos = await database.run_db(pedidos_aprovados)
         except Exception as e:
@@ -1930,9 +1987,13 @@ class RegearCog(commands.Cog):
             print('[regear] não achei no catálogo: ' + ' | '.join(novos[:30]))
         if mudou:
             print(f'[regear] {mudou} item(ns) com peça digitada resolvida(s)')
-        if mudou or forcar:
+        if forcar:
+            # Boot: refaz na hora e deixa uma cópia da lista no log.
             for g in self.bot.guilds:
-                await atualizar_lista(g, logar=forcar)
+                await atualizar_lista(g, logar=True)
+        elif mudou:
+            for g in self.bot.guilds:
+                pedir_lista(g)
 
     async def _tickets_parados(self):
         """Pedido aberto e nunca enviado: lembra em 24h, fecha em 48h."""
@@ -1984,7 +2045,7 @@ class RegearCog(commands.Cog):
                     print(f'[regear] pedido do canal {canal} cancelado: ticket fechado ou apagado')
             if mudou:
                 for g in self.bot.guilds:
-                    await atualizar_lista(g)
+                    pedir_lista(g)
         except Exception as e:
             print(f'[regear] limpeza de pedidos sem ticket: {e!r}')
 

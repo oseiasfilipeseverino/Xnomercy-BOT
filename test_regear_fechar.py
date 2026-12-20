@@ -69,6 +69,7 @@ async def nada(*a, **k):
     return None
 
 regear.atualizar_lista = nada
+regear.pedir_lista = lambda guild: None     # redesenho à parte (OPS-05): test_regear_lista
 regear.atualizar_carrinho = nada
 
 

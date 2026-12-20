@@ -108,6 +108,7 @@ try:
         return None
 
     R.atualizar_lista = nada
+    R.pedir_lista = lambda guild: None     # redesenho à parte (OPS-05): test_regear_lista
     guild = types.SimpleNamespace(get_channel=lambda i: CanalLog() if i == 77 else None)
     canal = types.SimpleNamespace(id=int(CANAL), mention='#ticket')
     asyncio.run(R.ao_fechar_ticket(canal, guild, 'Beltrano'))

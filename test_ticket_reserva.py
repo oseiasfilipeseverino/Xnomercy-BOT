@@ -53,10 +53,15 @@ async def rodar():
     criados = []
 
     async def criar(**kw):
-        c = Canal(); criados.append(c); return c
+        c = Canal(); c.kw = kw; criados.append(c); return c
+
+    novas = []
+
+    async def criar_categoria(nome):
+        c = types.SimpleNamespace(name=nome, channels=[]); novas.append(c); guild.categories.append(c); return c
 
     guild = types.SimpleNamespace(default_role='todos', me='bot', roles=[], create_text_channel=criar,
-                                  get_channel=lambda i: None)
+                                  get_channel=lambda i: None, categories=[], create_category=criar_categoria)
     class Membro:   # precisa ser hashable: vira chave do overwrites
         id, display_name, name, mention = 9, 'Fulano', 'fulano', '@f'
         display_avatar = types.SimpleNamespace(url='')
@@ -93,6 +98,35 @@ async def rodar():
         print(f'  (exceção escapou: {e!r})')
     checar('cancelar_reserva_ticket' in chamadas, 'solta a reserva')
     checar(criados and criados[0].apagado, 'apaga o canal órfão')
+
+    # BUG-T1 (revisão de dezembro): em 14/12 o ticket não abria porque a categoria
+    # do tipo tinha 50 canais, o máximo do Discord. Só o arquivar e o reabrir
+    # usavam a categoria de continuação; a criação ia direto na lotada.
+    print('\n-- categoria do tipo lotada (50 canais)')
+    resp.clear(); chamadas.clear(); criados.clear()
+    cheia = types.SimpleNamespace(name='Tickets Regear', channels=[object()] * tickets.MAX_POR_CATEGORIA)
+    guild.categories[:] = [cheia]
+    resp.update(reservar_ticket=44, get_ticket_category=cheia, get_permission_roles=[],
+                confirmar_ticket=True, get_ticket_message=None, get_config='77')
+    logs = []
+
+    class CanalLog:
+        async def send(self, texto, **kw): logs.append(texto)
+
+    guild.get_channel = lambda i: CanalLog() if i == 77 else None
+    i = inter()
+    try:
+        await botao.callback(i)
+    except Exception as e:
+        print(f'  (exceção escapou: {e!r})')
+    checar(criados and criados[0].kw.get('category') is not cheia,
+           f'não cria o canal na categoria lotada ({criados and getattr(criados[0].kw.get("category"), "name", None)})')
+    checar(criados and getattr(criados[0].kw.get('category'), 'name', '') == 'Tickets Regear 2',
+           'cria na continuação "Tickets Regear 2"')
+    checar('cancelar_reserva_ticket' not in chamadas, 'o ticket abre (a reserva fica)')
+    checar(not any('Não consegui' in m for m in i.followup.msgs), f'sem aviso de erro ({i.followup.msgs})')
+    checar(any('Tickets Regear 2' in m and '/arquivar' in m for m in logs),
+           f'avisa no canal de logs que abriu a continuação ({logs})')
 
 
 asyncio.run(rodar())

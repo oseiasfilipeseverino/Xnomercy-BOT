@@ -59,10 +59,14 @@ async def categoria_com_espaco(guild, categoria, nome_base):
         if c is None:
             print(f'[tickets] "{categoria.name}" lotada — criando "{nome}"', flush=True)
             try:
-                return await guild.create_category(nome)
+                nova = await guild.create_category(nome)
             except Exception as e:
                 print(f'[tickets] nao consegui criar "{nome}": {e!r}', flush=True)
                 return None
+            await log_channel(
+                guild, f'📁 A categoria **{categoria.name}** chegou a {MAX_POR_CATEGORIA} canais, o máximo '
+                       f'do Discord. Abri **{nome}** para os próximos. Use /arquivar para liberar espaço.')
+            return nova
         if len(c.channels) < MAX_POR_CATEGORIA:
             return c
     return None
@@ -373,6 +377,14 @@ class TicketButton(discord.ui.Button):
             if not category:
                 # Fallback: mesma categoria do canal atual
                 category = interaction.channel.category
+            # A categoria aceita no máximo 50 canais. Em 14/12 ela lotou numa
+            # semana de muito regear e ninguém conseguia abrir ticket daquele
+            # tipo (BUG-T1). Lotada, o ticket nasce na continuação ("... 2").
+            if category is not None:
+                com_espaco = await categoria_com_espaco(guild, category, category.name)
+                if com_espaco is None:
+                    raise RuntimeError(f'categoria "{category.name}" e as continuações estão lotadas')
+                category = com_espaco
 
             # Permissões do canal
             overwrites = {

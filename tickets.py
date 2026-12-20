@@ -3,7 +3,9 @@
 tickets.py — Sistema de tickets com painéis separados por categoria
 """
  
+import asyncio
 import re
+import sys
 
 import cores
 import discord
@@ -152,15 +154,20 @@ class ReopenTicketView(LoggedView):
         await interaction.channel.send(
             f'🔓 Ticket reaberto por **{interaction.user.display_name}**.',
             allowed_mentions=SEM_MENCOES)
+        if tipo == 'regear' or (not tipo and 'regear' in interaction.channel.name.lower()):
+            # O pedido cancelado ao fechar volta como estava (BUG-R1).
+            import regear
+            await regear.ao_reabrir_ticket(interaction.channel, guild, interaction.user.display_name)
         await interaction.followup.send('✅ Ticket reaberto.', ephemeral=True)
 
 
-async def arquivar_ticket(channel, guild, mensagem_botao=None):
+async def arquivar_ticket(channel, guild, mensagem_botao=None, quem=None):
     """Fecha o ticket e move pro arquivo, sem nunca apagar. True se moveu.
 
     Usado pelo botão Fechar e pelo regear, que fecha sozinho ao ser pago.
     `mensagem_botao` é a mensagem do Fechar, que vira Reabrir; sem ela, o
-    Reabrir vai numa mensagem nova."""
+    Reabrir vai numa mensagem nova. `quem` é o nome de quem clicou em Fechar
+    (None quando foi o próprio bot), para o canal de logs."""
     try:
         # Tipo real vem do banco (registrado na criação do ticket) — só cai pro
         # nome do canal se por algum motivo não achar o registro (canal antigo,
@@ -189,7 +196,7 @@ async def arquivar_ticket(channel, guild, mensagem_botao=None):
         if ticket_type == 'regear':
             # Fechado antes de pagar: o pedido sai da lista de compras.
             import regear
-            await regear.ao_fechar_ticket(channel, guild)
+            await regear.ao_fechar_ticket(channel, guild, quem)
 
         # Busca ou cria categoria de arquivo
         cat_id = await database.run_db(database.get_config, archive_key)
@@ -279,12 +286,37 @@ class CloseTicketView(LoggedView):
  
     @discord.ui.button(label='🔒 Fechar Ticket', style=discord.ButtonStyle.danger, custom_id='xnm:fechar_ticket')
     async def fechar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        # Regear já na mão da staff (enviado, aprovado, pagando): só a staff
+        # fecha. Antes o player fechava e cancelava o próprio regear aprovado
+        # sem saber (BUG-R1, revisão de dezembro). A conferência vem ANTES do
+        # defer: depois de um defer público, a recusa "só para você" sairia
+        # para o canal inteiro (é assim que o Discord trata o 1º followup).
+        if 'regear' in (interaction.channel.name or '').lower():
+            import regear
+            try:
+                status = await asyncio.wait_for(
+                    database.run_db(regear.status_do_canal, interaction.channel.id), timeout=2.5)
+            except Exception as e:
+                print(f'[tickets] status do regear em {interaction.channel.id}: {e!r}', file=sys.stderr)
+                await interaction.response.send_message(
+                    '⚠️ Não consegui conferir o pedido de regear agora, então o ticket continua aberto. '
+                    'Tente de novo em instantes.', ephemeral=True)
+                return
+            if status in regear.SO_STAFF_FECHA and not (regear.e_staff(interaction.user)
+                                                         or is_financial(interaction.user)):
+                await interaction.response.send_message(
+                    f'🔒 Seu pedido de regear está **{status}**, já com a staff. O ticket fecha sozinho '
+                    'quando o regear for pago. Se quiser desistir do pedido, chame a staff aqui no ticket.',
+                    ephemeral=True)
+                return
+
         # defer PUBLICO: a confirmacao abaixo e' publica de proposito (quem esta
         # no canal ve que o ticket foi encerrado). Fechar mexe em categoria,
         # permissoes e nome do canal — passa fácil dos 3s do Discord.
         await interaction.response.defer()
         await interaction.followup.send('🔒 Ticket encerrado! Movendo para o arquivo...')
-        await arquivar_ticket(interaction.channel, interaction.guild, interaction.message)
+        await arquivar_ticket(interaction.channel, interaction.guild, interaction.message,
+                              quem=interaction.user.display_name)
  
  
 async def enviar_segunda_mensagem(ch, chave: str, cor):

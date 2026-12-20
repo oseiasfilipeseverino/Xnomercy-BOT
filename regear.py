@@ -556,6 +556,13 @@ def init_tabelas():
                   "AND column_name='sem_ticket'")
         if not c.fetchone():
             c.execute('ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS sem_ticket BOOLEAN DEFAULT FALSE')
+        # Fechar o ticket guarda o estado e as mortes do pedido; reabrir devolve
+        # (BUG-R1, revisão de dezembro de 2026).
+        c.execute("SELECT 1 FROM information_schema.columns WHERE table_name='regear_pedidos' "
+                  "AND column_name='status_antes'")
+        if not c.fetchone():
+            c.execute("ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS status_antes TEXT DEFAULT ''")
+            c.execute('ALTER TABLE regear_itens ADD COLUMN IF NOT EXISTS morte_id_antes BIGINT')
         # Digitadas que ficaram sem conferir antes de 19/11 à noite (só a build do
         # site era conferida): agora a arma digitada também vale.
         c.execute("UPDATE regear_itens SET conf_estado='pendente' WHERE conf_estado='sem_arma' "
@@ -690,20 +697,70 @@ def remover_item(pid, item_id):
               (item_id, pid), fetch='rowcount', commit=True) > 0
 
 
+# Com o pedido nestes estados, o regear já está na mão da staff: só ela fecha o
+# ticket. Antes o player fechava, seguindo o rodapé "Clique em Fechar quando
+# resolver", e cancelava o próprio regear aprovado sem saber (BUG-R1).
+SO_STAFF_FECHA = ('enviado', 'aprovado', 'pagando')
+
+
+def status_do_canal(channel_id):
+    """Status do pedido de regear deste ticket, ou None se não há pedido."""
+    r = _q('SELECT status FROM regear_pedidos WHERE channel_id=%s', (str(channel_id),), fetch='one')
+    return r[0] if r else None
+
+
 def cancelar_por_canal(channel_id):
     """Ticket fechado antes de pagar: o pedido sai da lista e as mortes ficam
-    livres pra um pedido novo. Devolve True se cancelou algo."""
+    livres pra um pedido novo. Guarda o estado e as mortes de antes, que o
+    reabrir devolve (restaurar_por_canal). Devolve o estado de antes, ou None
+    se não cancelou nada."""
     conn = database.get_connection()
     try:
         c = conn.cursor()
-        c.execute("UPDATE regear_pedidos SET status='cancelado' WHERE channel_id=%s "
-                  "AND status IN ('montando','enviado','recusado','aprovado') RETURNING id",
+        c.execute("UPDATE regear_pedidos SET status_antes=status, status='cancelado' WHERE channel_id=%s "
+                  "AND status IN ('montando','enviado','recusado','aprovado') RETURNING id, status_antes",
                   (str(channel_id),))
         r = c.fetchone()
         if r:
-            c.execute('UPDATE regear_itens SET morte_id=NULL WHERE pedido_id=%s', (r[0],))
+            c.execute('UPDATE regear_itens SET morte_id_antes=morte_id, morte_id=NULL WHERE pedido_id=%s',
+                      (r[0],))
         conn.commit()
-        return bool(r)
+        return r[1] if r else None
+    finally:
+        database.release(conn)
+
+
+def restaurar_por_canal(channel_id):
+    """Ticket reaberto: o pedido cancelado ao fechar volta ao estado de antes.
+
+    Devolve (id, status, mortes_presas), ou None se não havia o que devolver.
+    Morte que entrou em outro pedido nesse meio tempo fica no outro (a mesma
+    morte não vira dois regears); se o pedido era aprovado, volta para
+    'enviado', para a staff conferir e aprovar de novo."""
+    conn = database.get_connection()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT id, status_antes FROM regear_pedidos WHERE channel_id=%s AND status='cancelado' "
+                  "AND COALESCE(status_antes, '') <> '' FOR UPDATE", (str(channel_id),))
+        r = c.fetchone()
+        if not r:
+            conn.rollback()
+            return None
+        pid, status = r
+        c.execute('UPDATE regear_itens i SET morte_id=i.morte_id_antes, morte_id_antes=NULL '
+                  'WHERE i.pedido_id=%s AND i.morte_id_antes IS NOT NULL AND NOT EXISTS '
+                  '(SELECT 1 FROM regear_itens o WHERE o.morte_id=i.morte_id_antes)', (pid,))
+        c.execute('SELECT COUNT(*) FROM regear_itens WHERE pedido_id=%s AND morte_id_antes IS NOT NULL', (pid,))
+        presas = c.fetchone()[0]
+        c.execute('UPDATE regear_itens SET morte_id_antes=NULL WHERE pedido_id=%s', (pid,))
+        if presas and status == 'aprovado':
+            status = 'enviado'
+        c.execute("UPDATE regear_pedidos SET status=%s, status_antes='' WHERE id=%s", (status, pid))
+        conn.commit()
+        return pid, status, presas
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         database.release(conn)
 
@@ -987,12 +1044,48 @@ async def iniciar_pedido(channel, user):
     await database.run_db(set_msg, pid, msg.id)
 
 
-async def ao_fechar_ticket(channel, guild):
+async def ao_fechar_ticket(channel, guild, quem=None):
+    """Ticket fechado: o pedido em aberto é cancelado. Se já estava com a staff
+    (enviado ou aprovado), fica registrado no canal de logs, com o jeito de voltar."""
     try:
-        if await database.run_db(cancelar_por_canal, channel.id):
-            await atualizar_lista(guild)
+        antes = await database.run_db(cancelar_por_canal, channel.id)
+        if not antes:
+            return
+        await atualizar_lista(guild)
+        if antes in SO_STAFF_FECHA:
+            r = await database.run_db(_q, 'SELECT id FROM regear_pedidos WHERE channel_id=%s',
+                                      (str(channel.id),), 'one')
+            await log_channel(
+                guild, f'🔒 **{quem or "O bot"}** fechou o ticket {channel.mention} com o pedido de regear '
+                       f'#{r[0] if r else "?"} **{antes}**. O pedido foi cancelado e saiu da lista de compras. '
+                       'Reabra o ticket para ele voltar.')
     except Exception as e:
         print(f'[regear] cancelar ao fechar {channel.id}: {e!r}')
+
+
+async def ao_reabrir_ticket(channel, guild, quem):
+    """Ticket reaberto: o pedido cancelado ao fechar volta como estava (BUG-R1)."""
+    try:
+        r = await database.run_db(restaurar_por_canal, channel.id)
+    except Exception as e:
+        print(f'[regear] devolver pedido ao reabrir {channel.id}: {e!r}')
+        await channel.send('⚠️ O ticket foi reaberto, mas não consegui devolver o pedido de regear. '
+                           'Avise a staff.')
+        return
+    if not r:
+        return
+    pid, status, presas = r
+    texto = f'↩️ O pedido de regear #{pid} voltou para **{status}**.'
+    if presas:
+        texto += (f'\n⚠️ {presas} morte(s) deste pedido entraram em outro pedido enquanto o ticket '
+                  'estava fechado e ficaram fora deste. ')
+        texto += ('A staff precisa conferir e aprovar de novo.' if status == 'enviado'
+                  else 'Confira o pedido antes de enviar.')
+    await channel.send(texto, allowed_mentions=SEM_MENCOES)
+    await atualizar_carrinho(channel, pid)
+    await atualizar_lista(guild)
+    await log_channel(guild, f'↩️ **{quem}** reabriu {channel.mention}: o pedido de regear #{pid} '
+                             f'voltou para **{status}**.')
 
 
 # ── Botões persistentes do pedido ─────────────────────────────────────────────

@@ -1672,6 +1672,13 @@ class TrashModal(discord.ui.Modal, title='Item trashado'):
         from market import _search_items
         achados = await database.run_db(_search_items, self.item.value, 10)
         base = next((r[0] for r in achados if partes(r[0])), None)
+        if base and fora_do_regear(base):
+            # Antes entrava como item normal (BUG-R4, revisão de dezembro).
+            await interaction.followup.send(
+                f'❌ **{self.item.value.strip()}** não entra no regear: só arma, off-hand, elmo, peito '
+                'e bota. Capa, bolsa, comida, poção e montaria ficam por conta de cada um. '
+                'Se era outro item, escreva o nome completo dele.', ephemeral=True)
+            return
         if base:
             iid = no_tier(base, *tt)
             nome = (await database.run_db(nomes_pt, [iid])).get(iid) or self.item.value.strip()

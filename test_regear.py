@@ -408,6 +408,33 @@ async def rodar():
     await m.on_submit(i)
     checar(not any(n == 'add_item' for n, _ in chamadas), 'outro membro não adiciona trash no pedido alheio')
 
+    # BUG-R4 (revisão de dezembro): capa, montaria, bolsa, comida e poção não
+    # entram no regear, nem como item trashado. Antes entravam sem aviso.
+    import market
+    busca_orig = market._search_items
+    estado.update(get_pedido=dict(pedido, status='montando'), add_item=10, nomes_pt={})
+    for digitado, achado in (('Capa de Thetford', 'T4_CAPEITEM_FW_THETFORD'), ('Cavalo Blindado', 'T5_MOUNT_ARMORED_HORSE'),
+                             ('Bolsa', 'T4_BAG'), ('Sopa', 'T4_MEAL_SOUP'), ('Poção de cura', 'T4_POTION_HEAL')):
+        market._search_items = lambda texto, n, _a=achado, _d=digitado: [(_a, _d)]
+        chamadas.clear()
+        i = inter(uid=111, staff=False)
+        m = R.TrashModal(5)
+        m.item._value, m.tier._value, m.qtd._value = digitado, '7.0', '1'
+        await m.on_submit(i)
+        checar(not any(n == 'add_item' for n, _ in chamadas)
+               and any('não entra no regear' in (x or '') for x in i.response.msgs),
+               f'trash de {digitado}: recusado, e o player sabe por quê ({i.response.msgs[-1:]})')
+    market._search_items = lambda texto, n: [('T7_SHOES_PLATE_SET1', 'Botas de Soldado')]
+    chamadas.clear()
+    i = inter(uid=111, staff=False)
+    m = R.TrashModal(5)
+    m.item._value, m.tier._value, m.qtd._value = 'Bota de Soldado', '7.0', '2'
+    await m.on_submit(i)
+    add = [a for n, a in chamadas if n == 'add_item']
+    checar(add and add[0][9][0]['item_id'] == 'T7_SHOES_PLATE_SET1' and add[0][5] == 2,
+           'bota trashada continua entrando')
+    market._search_items = busca_orig
+
     # Botão Recusar abre o formulário na hora (sem consultar nada antes).
     chamadas.clear()
     i = inter(uid=222, staff=True)

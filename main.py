@@ -57,7 +57,7 @@ async def on_ready():
     try:
         await database.run_db(database.init_db)
     except Exception as e:
-        print(f'⚠️  init_db falhou no boot (segue sem ele): {e!r}')
+        print(f'⚠️  init_db falhou no boot (segue sem ele): {e!r}', file=sys.stderr)
     print('✅  XnoMercy Bot online como ' + str(bot.user))
     # Carrega as permissoes pra memoria ANTES de o pessoal comecar a usar
     # comandos — senao a primeira checagem de cada uma ainda paga a consulta
@@ -100,9 +100,9 @@ async def on_ready():
             print('✅  ' + str(len(dm_synced)) + ' comando(s) global(is)/DM: ' +
                   ', '.join(c.name for c in dm_synced))
         except Exception as e:
-            print('❌  Erro ao sincronizar comandos globais (DM): ' + str(e))
+            print('❌  Erro ao sincronizar comandos globais (DM): ' + str(e), file=sys.stderr)
     except Exception as e:
-        print('❌  Erro ao sincronizar: ' + str(e))
+        print('❌  Erro ao sincronizar: ' + str(e), file=sys.stderr)
 
     if not _price_updater_started:
         _price_updater_started = True
@@ -227,7 +227,7 @@ async def _avisar_discord_voltou(minutos: float):
             color=cores.VERDE)
         await canal.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
     except Exception as e:
-        print(f'[saude] nao consegui avisar que a API voltou: {e!r}', flush=True)
+        print(f'[saude] nao consegui avisar que a API voltou: {e!r}', flush=True, file=sys.stderr)
 
 
 @bot.tree.error
@@ -274,7 +274,7 @@ async def main():
                 await bot.load_extension(cog)
                 print('✅  Cog: ' + cog)
             except Exception as e:
-                print('❌  Erro em ' + cog + ': ' + str(e))
+                print('❌  Erro em ' + cog + ': ' + str(e), file=sys.stderr)
         # bot.start() (diferente do bot.run) NÃO liga o log do discord.py, e a
         # biblioteca põe um NullHandler: todo erro dentro de on_message sumia em
         # silêncio. Foi assim que a inscrição do Golldden falhava sem deixar rastro

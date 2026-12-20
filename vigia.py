@@ -10,6 +10,7 @@ de rede nao pode virar alarme falso.
 """
 import asyncio
 import os
+import sys
 import time
 
 import requests
@@ -55,7 +56,7 @@ class Vigia(commands.Cog):
             await alvo.send(texto)
             return True
         except Exception as e:
-            print(f'[vigia] nao consegui mandar DM: {e!r}', flush=True)
+            print(f'[vigia] nao consegui mandar DM: {e!r}', flush=True, file=sys.stderr)
             return False
 
     async def conferir_site(self):

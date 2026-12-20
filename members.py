@@ -4,6 +4,7 @@ cogs/members.py — Detecção de saída de membros + confisco de saldo
 
 import cores
 import discord
+import sys
 from discord.ext import commands
 
 import database
@@ -75,7 +76,7 @@ class ConfiscarView(LoggedView):
             balance = await database.run_db(database.confiscar_saida, self.departure_id,
                                             interaction.user.display_name)
         except Exception as e:
-            print(f'[members] confisco {self.departure_id} falhou: {e!r}')
+            print(f'[members] confisco {self.departure_id} falhou: {e!r}', file=sys.stderr)
             await interaction.followup.send(
                 '❌ Falha no banco: nada foi confiscado. Pode clicar de novo.', ephemeral=True)
             return
@@ -94,7 +95,7 @@ class ConfiscarView(LoggedView):
                 item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
         except Exception as e:
-            print(f'[members] erro ao editar mensagem de confisco {self.departure_id}: {e}')
+            print(f'[members] erro ao editar mensagem de confisco {self.departure_id}: {e}', file=sys.stderr)
 
         if balance > 0:
             await _log(interaction.guild,
@@ -137,7 +138,7 @@ class ConfiscarView(LoggedView):
                 item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
         except Exception as e:
-            print(f'[members] erro ao editar mensagem de cancelamento {self.departure_id}: {e}')
+            print(f'[members] erro ao editar mensagem de cancelamento {self.departure_id}: {e}', file=sys.stderr)
 
         try:
             await interaction.followup.send('❌ Confisco cancelado.', ephemeral=True)
@@ -157,7 +158,7 @@ class MembersCog(commands.Cog):
                 self.bot.add_view(ConfiscarView(dep['id']))
             print(f'[members] {len(pending)} view(s) de confisco restaurada(s)')
         except Exception as e:
-            print(f'[members] erro ao restaurar views de confisco: {e}')
+            print(f'[members] erro ao restaurar views de confisco: {e}', file=sys.stderr)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
@@ -167,7 +168,7 @@ class MembersCog(commands.Cog):
         try:
             balance = await database.run_db(database.get_player_balance, str(member.id))
         except Exception as e:
-            print(f'[members] ERRO ao ler saldo de {member.display_name} na saida: {e!r}')
+            print(f'[members] ERRO ao ler saldo de {member.display_name} na saida: {e!r}', file=sys.stderr)
             await _log(member.guild,
                        f'⚠️ **{member.display_name}** saiu do servidor, mas nao consegui '
                        f'consultar o saldo dele (falha no banco). **Confiram na mao** — '
@@ -205,7 +206,7 @@ class MembersCog(commands.Cog):
             msg = await ch.send(embed=embed, view=view)
             await database.run_db(database.set_member_departure_message, departure_id, str(ch.id), str(msg.id))
         except Exception as e:
-            print(f'[members] erro ao postar aviso de saida de {member.display_name}: {e}')
+            print(f'[members] erro ao postar aviso de saida de {member.display_name}: {e}', file=sys.stderr)
 
         await _log(member.guild, f'🚪 **{member.display_name}** saiu do servidor com **{fmt(balance)} prata** de saldo.')
 

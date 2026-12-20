@@ -9,6 +9,7 @@ sem precisar abrir o site.
 
 import cores
 import discord
+import sys
 from discord import app_commands
 from discord.ext import commands
 
@@ -61,7 +62,7 @@ def _search_items(query, limit=20):
                        LENGTH(name_pt), name_pt LIMIT %s''', params)
         return c.fetchall()
     except Exception as e:
-        print(f'[market] busca: {e}')
+        print(f'[market] busca: {e}', file=sys.stderr)
         return []
     finally:
         database.release(conn)
@@ -80,7 +81,7 @@ def _get_prices(unique_name, max_age_minutes=35):
                      ORDER BY p.quality''', (unique_name, int(max_age_minutes)))
         return c.fetchall()
     except Exception as e:
-        print(f'[market] preços: {e}')
+        print(f'[market] preços: {e}', file=sys.stderr)
         return []
     finally:
         database.release(conn)
@@ -118,7 +119,7 @@ def _create_alert(discord_id, item_id, quality, city, direction, target_price):
         conn.commit()
         return alert_id
     except Exception as e:
-        print(f'[market] criar alerta: {e}')
+        print(f'[market] criar alerta: {e}', file=sys.stderr)
         return None
     finally:
         database.release(conn)
@@ -133,7 +134,7 @@ def _get_user_alerts(discord_id):
                      WHERE a.discord_id=%s AND a.active=TRUE ORDER BY a.id''', (discord_id,))
         return c.fetchall()
     except Exception as e:
-        print(f'[market] listar alertas: {e}')
+        print(f'[market] listar alertas: {e}', file=sys.stderr)
         return []
     finally:
         database.release(conn)
@@ -148,7 +149,7 @@ def _remove_alert(discord_id, alert_id):
         conn.commit()
         return removed
     except Exception as e:
-        print(f'[market] remover alerta: {e}')
+        print(f'[market] remover alerta: {e}', file=sys.stderr)
         return False
     finally:
         database.release(conn)

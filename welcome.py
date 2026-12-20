@@ -4,6 +4,7 @@ welcome.py — Boas-vindas + configurações + permissões
  
 import cores
 import discord
+import sys
 from discord import app_commands
 from discord.ext import commands
  
@@ -66,7 +67,7 @@ class WelcomeCog(commands.Cog):
                 member.guild,
                 'falta a permissão **Gerenciar Cargos** pro bot.')
         except Exception as e:
-            print(f'[cargo_entrada] {member.display_name}: {e!r}')
+            print(f'[cargo_entrada] {member.display_name}: {e!r}', file=sys.stderr)
 
     async def _avisar_cargo_falhou(self, guild, motivo):
         """Avisa a liderança, no máximo uma vez por reinício do bot.
@@ -126,7 +127,7 @@ class WelcomeCog(commands.Cog):
         try:
             await self._dar_cargo_de_entrada(member)
         except Exception as e:
-            print(f'[cargo_entrada] falha inesperada com {member.display_name}: {e!r}')
+            print(f'[cargo_entrada] falha inesperada com {member.display_name}: {e!r}', file=sys.stderr)
 
         try:
             cfg = await database.run_db(database.get_welcome_config)
@@ -155,7 +156,7 @@ class WelcomeCog(commands.Cog):
                     try:
                         await ch.send(content=member.mention, embed=embed)
                     except Exception as e:
-                        print(f'[welcome] Erro no canal: {e}')
+                        print(f'[welcome] Erro no canal: {e}', file=sys.stderr)
  
             # Envia DM para o novo membro
             try:
@@ -164,10 +165,10 @@ class WelcomeCog(commands.Cog):
             except discord.Forbidden:
                 print(f'[welcome] {member.display_name} bloqueou DMs')
             except Exception as e:
-                print(f'[welcome] Erro DM: {e}')
+                print(f'[welcome] Erro DM: {e}', file=sys.stderr)
  
         except Exception as e:
-            print(f'[welcome] Erro on_member_join: {e}')
+            print(f'[welcome] Erro on_member_join: {e}', file=sys.stderr)
  
     # ── Evento: membro saiu ────────────────────────────────────────────────────
     # IMPORTANTE (limitação do Discord): assim que a pessoa sai, se ela não
@@ -202,7 +203,7 @@ class WelcomeCog(commands.Cog):
                     try:
                         await ch.send(embed=embed)
                     except Exception as e:
-                        print(f'[goodbye] Erro no canal: {e}')
+                        print(f'[goodbye] Erro no canal: {e}', file=sys.stderr)
 
             # DM de despedida — best-effort (ver comentário acima)
             try:
@@ -212,10 +213,10 @@ class WelcomeCog(commands.Cog):
                 # Caso mais comum: pessoa já saiu / bloqueou DM. Esperado, não é erro.
                 print(f'[goodbye] Não foi possível enviar DM para {member.display_name} (já saiu ou DM fechada)')
             except Exception as e:
-                print(f'[goodbye] Erro DM: {e}')
+                print(f'[goodbye] Erro DM: {e}', file=sys.stderr)
 
         except Exception as e:
-            print(f'[goodbye] Erro on_member_remove: {e}')
+            print(f'[goodbye] Erro on_member_remove: {e}', file=sys.stderr)
 
     # ── /configurar_despedida ──────────────────────────────────────────────────
     @app_commands.command(name='configurar_despedida', description='[LÍDER] Edita a mensagem de despedida (quando alguém sai).')
@@ -276,7 +277,7 @@ class WelcomeCog(commands.Cog):
             await interaction.followup.send(
                 f'❌ **{target.display_name}** bloqueou DMs ou não aceita mensagens de bots.', ephemeral=True)
         except Exception as e:
-            print(f'[goodbye] {e}')
+            print(f'[goodbye] {e}', file=sys.stderr)
             await interaction.followup.send('❌ Erro ao enviar a DM. Tente novamente.', ephemeral=True)
 
     # ── /testar_boas_vindas ────────────────────────────────────────────────────
@@ -320,7 +321,7 @@ class WelcomeCog(commands.Cog):
                 f'❌ **{target.display_name}** bloqueou DMs ou não aceita mensagens de bots.', ephemeral=True
             )
         except Exception as e:
-            print(f'[welcome] {e}')
+            print(f'[welcome] {e}', file=sys.stderr)
             await interaction.followup.send('❌ Erro ao enviar a DM. Tente novamente.', ephemeral=True)
  
     # ── /configurar_boas_vindas ────────────────────────────────────────────────

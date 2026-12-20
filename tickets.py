@@ -63,7 +63,7 @@ async def categoria_com_espaco(guild, categoria, nome_base):
             try:
                 nova = await guild.create_category(nome)
             except Exception as e:
-                print(f'[tickets] nao consegui criar "{nome}": {e!r}', flush=True)
+                print(f'[tickets] nao consegui criar "{nome}": {e!r}', flush=True, file=sys.stderr)
                 return None
             await log_channel(
                 guild, f'📁 A categoria **{categoria.name}** chegou a {MAX_POR_CATEGORIA} canais, o máximo '
@@ -140,7 +140,7 @@ class ReopenTicketView(LoggedView):
                 name=interaction.channel.name.replace('✅│', '', 1),
             )
         except Exception as e:
-            print(f'[tickets] erro ao reabrir canal {interaction.channel.id}: {e!r}')
+            print(f'[tickets] erro ao reabrir canal {interaction.channel.id}: {e!r}', file=sys.stderr)
             await interaction.followup.send(
                 '⚠️ O ticket voltou pra aberto no banco, mas não consegui destravar '
                 'o canal. Avise a liderança.', ephemeral=True)
@@ -149,7 +149,7 @@ class ReopenTicketView(LoggedView):
         try:
             await interaction.message.edit(view=CloseTicketView())
         except Exception as e:
-            print(f'[tickets] erro ao restaurar botao Fechar: {e!r}')
+            print(f'[tickets] erro ao restaurar botao Fechar: {e!r}', file=sys.stderr)
 
         await interaction.channel.send(
             f'🔓 Ticket reaberto por **{interaction.user.display_name}**.',
@@ -269,7 +269,7 @@ async def arquivar_ticket(channel, guild, mensagem_botao=None, quem=None):
         # Canal aberto no lugar errado é um incômodo. Canal apagado é perda
         # de dado que ninguém pede de volta porque ninguém sabe que existiu.
         print(f'[tickets] falha ao arquivar canal {channel.id}: {e!r}',
-              flush=True)
+              flush=True, file=sys.stderr)
         try:
             await channel.send(
                 '⚠️ O ticket foi marcado como **fechado**, mas não consegui movê-lo '
@@ -334,7 +334,7 @@ async def enviar_segunda_mensagem(ch, chave: str, cor):
                               description=texto, color=cor)
         await ch.send(embed=embed)
     except Exception as e:
-        print(f'[tickets] 2ª mensagem ({chave}) não enviada em {getattr(ch, "id", "?")}: {e!r}')
+        print(f'[tickets] 2ª mensagem ({chave}) não enviada em {getattr(ch, "id", "?")}: {e!r}', file=sys.stderr)
 
 
 class TicketButton(discord.ui.Button):
@@ -363,7 +363,7 @@ class TicketButton(discord.ui.Button):
         try:
             ticket_id = await database.run_db(database.reservar_ticket, str(user.id), user.display_name, self.ticket_type)
         except Exception as e:
-            print(f'[tickets] erro ao reservar ticket de {user.id}: {e!r}')
+            print(f'[tickets] erro ao reservar ticket de {user.id}: {e!r}', file=sys.stderr)
             await interaction.followup.send(
                 '⚠️ Não consegui abrir o ticket agora. Tente de novo em instantes.', ephemeral=True)
             return
@@ -381,7 +381,7 @@ class TicketButton(discord.ui.Button):
             try:
                 existing = await database.run_db(database.get_open_ticket, str(user.id), self.ticket_type)
             except Exception as e:
-                print(f'[ticket aberto] {e!r}')
+                print(f'[ticket aberto] {e!r}', file=sys.stderr)
                 existing = None
             mention = 'já existe'
             if existing and not existing['channel_id'].startswith(database.RESERVA_PREFIXO):
@@ -450,16 +450,16 @@ class TicketButton(discord.ui.Button):
             if await database.run_db(database.confirmar_ticket, ticket_id, ch.id) is False:
                 raise RuntimeError('confirmar_ticket não gravou o canal')
         except Exception as e:
-            print(f'[tickets] falha ao abrir ticket de {user.id}: {e!r}')
+            print(f'[tickets] falha ao abrir ticket de {user.id}: {e!r}', file=sys.stderr)
             if ch is not None:
                 try:
                     await ch.delete(reason='ticket não registrado')
                 except Exception as e2:
-                    print(f'[tickets] canal órfão {ch.id} não apagado: {e2!r}')
+                    print(f'[tickets] canal órfão {ch.id} não apagado: {e2!r}', file=sys.stderr)
             try:
                 await database.run_db(database.cancelar_reserva_ticket, ticket_id)
             except Exception as e3:
-                print(f'[tickets] reserva {ticket_id} não cancelada: {e3!r}')
+                print(f'[tickets] reserva {ticket_id} não cancelada: {e3!r}', file=sys.stderr)
             await interaction.followup.send(
                 '⚠️ Não consegui abrir o ticket agora. Tente de novo em instantes; '
                 'se continuar, avise a liderança.', ephemeral=True)
@@ -504,7 +504,7 @@ class TicketButton(discord.ui.Button):
             # Canal ja existe e esta registrado no banco -- mesmo se o envio da
             # mensagem falhar (rate limit, permissao), avisa quem abriu em vez de
             # deixar a interacao simplesmente "falhar" sem explicacao nenhuma.
-            print(f'[tickets] Erro ao enviar mensagem inicial do ticket {ch.id}: {e}')
+            print(f'[tickets] Erro ao enviar mensagem inicial do ticket {ch.id}: {e}', file=sys.stderr)
             try:
                 await interaction.followup.send(
                     f'⚠️ Ticket criado em {ch.mention}, mas houve um erro ao postar a mensagem inicial. '
@@ -607,7 +607,7 @@ class TicketsCog(commands.Cog):
                 apagados.append(t['channel_id'])
             except Exception as e:
                 erros += 1
-                print(f'[tickets] erro ao apagar canal {t["channel_id"]}: {e!r}')
+                print(f'[tickets] erro ao apagar canal {t["channel_id"]}: {e!r}', file=sys.stderr)
 
         # So remove do banco o que realmente saiu — o que falhou continua na
         # lista pra tentar de novo.
@@ -701,7 +701,7 @@ class TicketsCog(commands.Cog):
             atuais.append(f'{msg.channel.id}:{msg.id}')
             await database.run_db(database.set_config, PAINEIS_KEY, ' '.join(atuais[-50:]))
         except Exception as e:
-            print(f'[tickets] painel postado, mas nao guardei o id: {e!r}')
+            print(f'[tickets] painel postado, mas nao guardei o id: {e!r}', file=sys.stderr)
 
     @commands.Cog.listener()
     async def on_guild_update(self, antes, depois):
@@ -727,7 +727,7 @@ class TicketsCog(commands.Cog):
                 pass                      # painel apagado: sai da lista
             except Exception as e:
                 vivos.append(item)        # erro passageiro: tenta na proxima troca
-                print(f'[tickets] miniatura do painel {item}: {e!r}')
+                print(f'[tickets] miniatura do painel {item}: {e!r}', file=sys.stderr)
         print(f'[tickets] icone mudou: {len(vivos)} de {len(paineis)} paineis atualizados ou mantidos')
         if vivos != paineis:
             await database.run_db(database.set_config, PAINEIS_KEY, ' '.join(vivos))

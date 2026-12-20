@@ -6,6 +6,7 @@ import cores
 import asyncio
 import re
 import discord
+import sys
 from discord import app_commands
 from discord.ext import commands
 
@@ -54,7 +55,7 @@ async def _taxas():
         return (float(str(g or 10).replace(',', '.')),
                 float(str(v or 5).replace(',', '.')))
     except Exception as e:
-        print(f'[events] taxas: {e!r}')
+        print(f'[events] taxas: {e!r}', file=sys.stderr)
         return None
 
 
@@ -197,7 +198,7 @@ class JoinEventButton(discord.ui.Button):
         except Exception as e:
             # Detalhe interno (str(e) pode carregar mensagem de driver de banco) só no
             # log — pro usuário vai a mensagem genérica, mesma política do handler global.
-            print(f'[JoinEventButton] {e}')
+            print(f'[JoinEventButton] {e}', file=sys.stderr)
             # Sem o `if not response.is_done()`: depois do defer ele é sempre
             # True, e o aviso de erro nunca saía — a pessoa ficava sem resposta.
             try:
@@ -233,7 +234,7 @@ class FinalizeEventButton(discord.ui.Button):
                 f'Use `/simular_evento` e `/depositar_evento` no canal do evento.', ephemeral=True
             )
         except Exception as e:
-            print(f'[FinalizeEventButton] {e}')
+            print(f'[FinalizeEventButton] {e}', file=sys.stderr)
             try:
                 if not interaction.response.is_done():
                     await interaction.response.send_message('❌ Erro ao finalizar o evento. Tente novamente.', ephemeral=True)
@@ -282,7 +283,7 @@ class AddPlayerModal(discord.ui.Modal, title='Adicionar Player'):
         try:
             member = await interaction.guild.fetch_member(int(self.user_id.value))
         except Exception as e:
-            print(f'[fetch_member] {e!r}')
+            print(f'[fetch_member] {e!r}', file=sys.stderr)
             await interaction.followup.send('❌ Membro não encontrado.', ephemeral=True)
             return
 
@@ -396,7 +397,7 @@ async def _update_event_embed(guild, event_id):
                 await msg.edit(embed=embed)
                 return
     except Exception as e:
-        print(f'[evento {event_id}] painel nao redesenhado: {e!r}')
+        print(f'[evento {event_id}] painel nao redesenhado: {e!r}', file=sys.stderr)
 
 
 async def _refresh_participar(guild):
@@ -441,7 +442,7 @@ async def _refresh_participar(guild):
             await ch.send(embed=embed)
 
     except Exception as e:
-        print(f'[participar] Erro ao atualizar: {e}')
+        print(f'[participar] Erro ao atualizar: {e}', file=sys.stderr)
 
 
 async def _do_finalize(guild, event_id, by_name):
@@ -480,13 +481,13 @@ async def _do_finalize(guild, event_id, by_name):
                             overwrites[role] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
                     await ev_ch.edit(category=cat, overwrites=overwrites)
                 except Exception as e:
-                    print(f'[events] Erro ao mover canal: {e}')
+                    print(f'[events] Erro ao mover canal: {e}', file=sys.stderr)
 
         await _refresh_participar(guild)
         await _log(guild, 'Evento #' + str(event_id).zfill(4) + ' finalizado por ' + by_name)
         print(f'[events] Evento #{event_id} finalizado por {by_name}')
     except Exception as e:
-        print(f'[events] Erro ao finalizar evento #{event_id}: {e}')
+        print(f'[events] Erro ao finalizar evento #{event_id}: {e}', file=sys.stderr)
         raise e
 
 
@@ -574,13 +575,13 @@ class ApproveDepositView(LoggedView):
             await database.run_db(database.credit_event_participants, 
                 self.event_id, event["title"], creditos, interaction.user.display_name)
         except Exception as e:
-            print(f'[events] FALHA ao creditar evento #{self.event_id}: {e!r}')
+            print(f'[events] FALHA ao creditar evento #{self.event_id}: {e!r}', file=sys.stderr)
             # Só diz "voltou" se voltou: na mesma queda a devolução também pode
             # falhar, e aí "clique em Aprovar de novo" era mentira (revisão de 30/10).
             try:
                 voltou = await database.run_db(database.revert_event_approval, self.event_id)
             except Exception as e2:
-                print(f'[events] devolver evento #{self.event_id} para pendente: {e2!r}')
+                print(f'[events] devolver evento #{self.event_id} para pendente: {e2!r}', file=sys.stderr)
                 voltou = False
             situacao = ('O evento voltou para **pendente** — basta clicar em Aprovar de novo.' if voltou else
                         f'**O evento #{self.event_id:04d} ficou preso como aprovado sem pagamento** — '
@@ -594,7 +595,7 @@ class ApproveDepositView(LoggedView):
                     f'{situacao}\n'
                     f'Erro: `{str(e)[:300]}`')
             except Exception as e3:
-                print(f'[events] alerta da falha do evento #{self.event_id}: {e3!r}')
+                print(f'[events] alerta da falha do evento #{self.event_id}: {e3!r}', file=sys.stderr)
             await interaction.followup.send(
                 f'❌ Falha ao creditar — **nenhuma prata foi movimentada**. {situacao}',
                 ephemeral=True)
@@ -611,18 +612,18 @@ class ApproveDepositView(LoggedView):
             for item in self.children: item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
         except Exception as e:
-            print(f'[events] erro ao editar embed de aprovação do evento #{self.event_id}: {e}')
+            print(f'[events] erro ao editar embed de aprovação do evento #{self.event_id}: {e}', file=sys.stderr)
 
         try:
             await _log(interaction.guild,
                 f'✅ **{interaction.user.display_name}** aprovou o depósito do **Evento #{self.event_id:04d} — {event["title"]}**.')
         except Exception as e:
-            print(f'[events] erro ao logar aprovação do evento #{self.event_id}: {e}')
+            print(f'[events] erro ao logar aprovação do evento #{self.event_id}: {e}', file=sys.stderr)
 
         try:
             await interaction.followup.send('✅ Aprovado! Saldos distribuídos.', ephemeral=True)
         except Exception as e:
-            print(f'[events] erro ao responder aprovação do evento #{self.event_id}: {e}')
+            print(f'[events] erro ao responder aprovação do evento #{self.event_id}: {e}', file=sys.stderr)
 
         # DMs por ULTIMO: sao lentas (~250ms cada) e nao podem atrasar a
         # resposta ao clique. Ver o defer la em cima.
@@ -668,7 +669,7 @@ class ApproveDepositView(LoggedView):
                     resumo.set_footer(text=f'Aprovado por {interaction.user.display_name}')
                     await event_ch.send(embed=resumo)
             except Exception as e:
-                print(f'[events] Erro ao postar resumo no canal do evento #{self.event_id}: {e}')
+                print(f'[events] Erro ao postar resumo no canal do evento #{self.event_id}: {e}', file=sys.stderr)
 
     @discord.ui.button(label='❌ Recusar', style=discord.ButtonStyle.danger, custom_id='xnm:recusar_dep')
     async def recusar(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -703,7 +704,7 @@ class ApproveDepositView(LoggedView):
             for item in self.children: item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
         except Exception as e:
-            print(f'[events] erro ao editar embed de recusa do evento #{self.event_id}: {e}')
+            print(f'[events] erro ao editar embed de recusa do evento #{self.event_id}: {e}', file=sys.stderr)
 
         # A aprovação já logava quem aprovou; a recusa não logava nada. Um
         # depósito recusado some da fila sem responsável, e depois não há onde
@@ -713,12 +714,12 @@ class ApproveDepositView(LoggedView):
                 f'❌ **{interaction.user.display_name}** recusou o depósito do '
                 f'**Evento #{self.event_id:04d}**.')
         except Exception as e:
-            print(f'[events] erro ao logar recusa do evento #{self.event_id}: {e}')
+            print(f'[events] erro ao logar recusa do evento #{self.event_id}: {e}', file=sys.stderr)
 
         try:
             await interaction.followup.send('❌ Depósito recusado.', ephemeral=True)
         except Exception as e:
-            print(f'[events] erro ao responder recusa do evento #{self.event_id}: {e}')
+            print(f'[events] erro ao responder recusa do evento #{self.event_id}: {e}', file=sys.stderr)
 
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
@@ -743,7 +744,7 @@ class EventsCog(commands.Cog):
                 await _refresh_participar(guild)
                 print(f'[on_ready] {len(active)} evento(s) em {guild.name} — painel restaurado')
             except Exception as e:
-                print(f'[events] Erro ao restaurar painel: {e}')
+                print(f'[events] Erro ao restaurar painel: {e}', file=sys.stderr)
 
     # ── /atualizar_participacao ──────────────────────────────────────────────────
     @app_commands.command(name='atualizar_participacao', description='Define a participação de um player. Use 0 para excluí-lo da distribuição.')
@@ -788,7 +789,7 @@ class EventsCog(commands.Cog):
             await interaction.followup.send(msg, ephemeral=True)
 
         except Exception as e:
-            print(f'[atualizar_participacao] {e}')
+            print(f'[atualizar_participacao] {e}', file=sys.stderr)
             try:
                 await interaction.followup.send('❌ Erro ao atualizar participação. Tente novamente.', ephemeral=True)
             except Exception:
@@ -972,7 +973,7 @@ class EventsCog(commands.Cog):
         try:
             await fin_ch.send(embed=embed, view=view)
         except Exception as e:
-            print(f'[events] depósito do evento #{event["id"]}: envio ao financeiro falhou: {e!r}')
+            print(f'[events] depósito do evento #{event["id"]}: envio ao financeiro falhou: {e!r}', file=sys.stderr)
             await database.run_db(database.undo_deposit_event, event['id'], event['status'])
             await interaction.followup.send(
                 '❌ Não consegui postar no canal financeiro. Nada foi enviado — o evento voltou '

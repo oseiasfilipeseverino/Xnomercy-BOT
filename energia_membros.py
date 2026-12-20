@@ -9,6 +9,7 @@ Sem lista guardada (ou ilegível), devolve None e todo mundo conta como membro, 
 como era antes.
 """
 import json
+import sys
 
 
 def membros_guardados(cursor, conn=None):
@@ -20,7 +21,7 @@ def membros_guardados(cursor, conn=None):
         nomes = {str(n).lower() for n in (json.loads(r[0]).get('nomes') or [])} if r and r[0] else set()
         return nomes or None
     except Exception as e:
-        print(f'[energia_membros] lista de membros ilegivel ({e!r}): cobrando como antes')
+        print(f'[energia_membros] lista de membros ilegivel ({e!r}): cobrando como antes', file=sys.stderr)
         if conn is not None:
             try:
                 conn.rollback()

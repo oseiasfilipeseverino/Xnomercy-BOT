@@ -13,6 +13,7 @@ paralelo (mesmas funções de banco, atômicas — só uma das duas vias vence).
 import cores
 import json
 import discord
+import sys
 from discord.ext import commands, tasks
 
 import database
@@ -130,7 +131,7 @@ class SitePendingSplitView(LoggedView):
             event = await database.run_db(database.get_scheduled_event, split['event_id'])
             event_title = event.get('title', '') if event else ''
         except Exception as e:
-            print(f'[site_splits] título do evento do split {self.split_id}: {e!r}')
+            print(f'[site_splits] título do evento do split {self.split_id}: {e!r}', file=sys.stderr)
             event_title = split.get('event_title') or ''
 
         # Atômico — se o site aprovou primeiro (tela /gestao/splits), perde a corrida aqui.
@@ -145,13 +146,13 @@ class SitePendingSplitView(LoggedView):
         try:
             await database.run_db(database.save_split_participants, split['event_id'], participants, event_title)
         except Exception as e:
-            print(f'[site_splits] FALHA ao creditar split {self.split_id}: {e!r}')
+            print(f'[site_splits] FALHA ao creditar split {self.split_id}: {e!r}', file=sys.stderr)
             # Só diz "voltou" se voltou: na mesma queda a devolução também pode
             # falhar, e aí "clique em Aprovar de novo" era mentira.
             try:
                 voltou = await database.run_db(database.revert_pending_split, self.split_id)
             except Exception as e2:
-                print(f'[site_splits] devolver split {self.split_id} para pendente: {e2!r}')
+                print(f'[site_splits] devolver split {self.split_id} para pendente: {e2!r}', file=sys.stderr)
                 voltou = False
             situacao = ('O split voltou para **pendente** — basta clicar em Aprovar de novo.' if voltou else
                         f'**O split #{self.split_id} ficou preso como aprovado sem pagamento** — '
@@ -165,7 +166,7 @@ class SitePendingSplitView(LoggedView):
                     f'{situacao}\n'
                     f'Erro: `{str(e)[:300]}`')
             except Exception as e3:
-                print(f'[site_splits] alerta da falha do split {self.split_id}: {e3!r}')
+                print(f'[site_splits] alerta da falha do split {self.split_id}: {e3!r}', file=sys.stderr)
             await interaction.followup.send(
                 f'❌ Falha ao creditar — **nenhuma prata foi movimentada**. {situacao}',
                 ephemeral=True)
@@ -183,7 +184,7 @@ class SitePendingSplitView(LoggedView):
                 item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
         except Exception as e:
-            print(f'[site_splits] erro ao editar embed de aprovação do split {self.split_id}: {e}')
+            print(f'[site_splits] erro ao editar embed de aprovação do split {self.split_id}: {e}', file=sys.stderr)
 
         # Log de QUEM aprovou. Pedido do Oseias em 21/08: o nome de quem aprovou
         # ficava só no rodapé do embed e na coluna reviewed_by do banco. O embed
@@ -208,7 +209,7 @@ class SitePendingSplitView(LoggedView):
                 f'para {len(participants)} participante(s). '
                 f'Enviado por {split.get("submitted_by") or "?"}.')
         except Exception as e:
-            print(f'[site_splits] erro ao logar aprovação do split {self.split_id}: {e}')
+            print(f'[site_splits] erro ao logar aprovação do split {self.split_id}: {e}', file=sys.stderr)
 
         # RESPONDE ANTES das DMs. Elas custam ~250ms cada e antes vinham primeiro:
         # com 20 participantes eram 5s, com 70 são 18s — muito além dos 3s que o
@@ -217,7 +218,7 @@ class SitePendingSplitView(LoggedView):
         try:
             await interaction.followup.send('✅ Aprovado! Saldos distribuídos.', ephemeral=True)
         except Exception as e:
-            print(f'[site_splits] erro ao responder aprovação do split {self.split_id}: {e}')
+            print(f'[site_splits] erro ao responder aprovação do split {self.split_id}: {e}', file=sys.stderr)
 
         # Mention dentro do embed não notifica ninguém (Discord só pinga mention em
         # `content`) — avisa por DM em vez de pingar o canal inteiro com N pessoas.
@@ -267,7 +268,7 @@ class SitePendingSplitView(LoggedView):
                 item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
         except Exception as e:
-            print(f'[site_splits] erro ao editar embed de recusa do split {self.split_id}: {e}')
+            print(f'[site_splits] erro ao editar embed de recusa do split {self.split_id}: {e}', file=sys.stderr)
 
         # Recusa também vai pro log. Quem recusou é tão importante quanto quem
         # aprovou: sem isto, um split que sumiu da fila não tem responsável, e a
@@ -279,12 +280,12 @@ class SitePendingSplitView(LoggedView):
                 f'❌ **{interaction.user.display_name}** recusou o split de '
                 f'**{nome_evento}**. Enviado por {split.get("submitted_by") or "?"}.')
         except Exception as e:
-            print(f'[site_splits] erro ao logar recusa do split {self.split_id}: {e}')
+            print(f'[site_splits] erro ao logar recusa do split {self.split_id}: {e}', file=sys.stderr)
 
         try:
             await interaction.followup.send('❌ Split recusado. O evento voltou para Finalizados.', ephemeral=True)
         except Exception as e:
-            print(f'[site_splits] erro ao responder recusa do split {self.split_id}: {e}')
+            print(f'[site_splits] erro ao responder recusa do split {self.split_id}: {e}', file=sys.stderr)
 
 
 class SiteSplitsCog(commands.Cog):
@@ -311,7 +312,7 @@ class SiteSplitsCog(commands.Cog):
                 self.bot.add_view(SitePendingSplitView(split['id']))
             print(f'[site_splits] {len(posted)} view(s) restaurada(s)')
         except Exception as e:
-            print(f'[site_splits] erro ao restaurar views: {e}')
+            print(f'[site_splits] erro ao restaurar views: {e}', file=sys.stderr)
 
     @tasks.loop(seconds=20)
     async def post_pending_splits(self):
@@ -367,7 +368,7 @@ class SiteSplitsCog(commands.Cog):
                         n = self._falhas.get(sid, 0) + 1
                         self._falhas[sid] = n
                         print(f'[site_splits] erro ao postar split {sid} '
-                              f'(tentativa {n}): {e}')
+                              f'(tentativa {n}): {e}', file=sys.stderr)
                         if n == self.MAX_TENTATIVAS:
                             await alertar_financeiro(
                                 guild, 'Split não chegou no Discord',
@@ -379,7 +380,7 @@ class SiteSplitsCog(commands.Cog):
                                 f'Erro: `{str(e)[:250]}`')
                 break  # só o servidor principal tem canal financeiro configurado
         except Exception as e:
-            print(f'[site_splits] erro no ciclo de postagem: {e}')
+            print(f'[site_splits] erro no ciclo de postagem: {e}', file=sys.stderr)
 
     @post_pending_splits.before_loop
     async def before_post(self):

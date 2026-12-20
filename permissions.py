@@ -14,6 +14,7 @@ quando muda, `invalidar()` derruba o cache na hora, então não há janela de
 permissão desatualizada por descuido.
 """
 
+import sys
 import time
 
 import discord
@@ -50,7 +51,7 @@ async def aquecer():
         try:
             cargos = await database.run_db(database.get_permission_roles, p)
         except Exception as e:
-            print(f'[permissions] falha ao aquecer {p}: {e!r}')
+            print(f'[permissions] falha ao aquecer {p}: {e!r}', file=sys.stderr)
             cargos = None
         # Não cacheia falha. O on_ready roda logo depois do init_db, que é o
         # momento de maior disputa no banco — aquecer com [] aqui deixaria o bot
@@ -87,7 +88,7 @@ def _cargos(permission: str) -> list:
     try:
         cargos = database.get_permission_roles(permission)
     except Exception as e:
-        print(f'[permissions] {permission}: {e!r}')
+        print(f'[permissions] {permission}: {e!r}', file=sys.stderr)
         cargos = None
     if cargos is None:
         # Não deu pra ler: mantém o que estava (sem renovar o relógio, pra

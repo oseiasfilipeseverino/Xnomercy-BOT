@@ -5,6 +5,7 @@ bank.py — Banco da guild: saldos, ranking, ajustes, bônus
 import cores
 import asyncio
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 import discord
 from discord import app_commands
@@ -194,7 +195,7 @@ async def _saldo_ou_none(m):
     try:
         return (await database.run_db(database.get_player_balance_display, str(m.id)))[1]
     except Exception as e:
-        print(f'[bank] saldo de {m.id} pra exibir: {e!r}')
+        print(f'[bank] saldo de {m.id} pra exibir: {e!r}', file=sys.stderr)
         return None
 
 
@@ -230,7 +231,7 @@ class BankCog(commands.Cog):
         try:
             balance = await database.run_db(database.get_player_balance, str(user.id))
         except Exception as e:
-            print(f'[bank] erro ao ler saldo de {user.id}: {e!r}')
+            print(f'[bank] erro ao ler saldo de {user.id}: {e!r}', file=sys.stderr)
             await interaction.followup.send(
                 '⚠️ Nao consegui consultar o saldo agora. Tente de novo em instantes.',
                 ephemeral=True)
@@ -314,7 +315,7 @@ class BankCog(commands.Cog):
                 valor, motivo
             )
         except Exception as e:
-            print(f'[bank] erro na transferencia {remetente.id} -> {usuario.id}: {e}')
+            print(f'[bank] erro na transferencia {remetente.id} -> {usuario.id}: {e}', file=sys.stderr)
             await interaction.followup.send(
                 '❌ Erro ao transferir. Nada foi alterado no seu saldo — tente de novo.', ephemeral=True)
             return
@@ -340,7 +341,7 @@ class BankCog(commands.Cog):
         try:
             await interaction.followup.send(content=usuario.mention, embed=embed, ephemeral=False)
         except Exception as e:
-            print(f'[bank] anuncio da transferencia {remetente.id} -> {usuario.id}: {e!r}')
+            print(f'[bank] anuncio da transferencia {remetente.id} -> {usuario.id}: {e!r}', file=sys.stderr)
 
         await _log(interaction.guild,
             f'🔄 **{remetente.display_name}** transferiu **{fmt(valor)}** para **{usuario.display_name}**.'
@@ -450,7 +451,7 @@ class BankCog(commands.Cog):
         try:
             balance = await database.run_db(database.get_player_balance, str(usuario.id))
         except Exception as e:
-            print(f'[bank] erro ao ler saldo de {usuario.id}: {e!r}')
+            print(f'[bank] erro ao ler saldo de {usuario.id}: {e!r}', file=sys.stderr)
             await interaction.followup.send(
                 '⚠️ Nao consegui consultar o saldo agora. Tente de novo em instantes.',
                 ephemeral=True)
@@ -592,7 +593,7 @@ class BankCog(commands.Cog):
                 await database.run_db(database.update_player_balance, str(m.id), m.display_name, valor,
                                       ('bonus', motivo, interaction.user.display_name))
             except Exception as e:
-                print(f'[adicionar_saldo] {m.id}: {e!r}')
+                print(f'[adicionar_saldo] {m.id}: {e!r}', file=sys.stderr)
                 falharam.append(m)
                 continue
             results.append((m, await _saldo_ou_none(m)))
@@ -682,7 +683,7 @@ class BankCog(commands.Cog):
                 novo = await database.run_db(database.debit_player_balance, str(m.id), m.display_name, valor,
                                              ('payment', motivo, interaction.user.display_name))
             except Exception as e:
-                print(f'[pagar_saldo] {m.id}: {e!r}')
+                print(f'[pagar_saldo] {m.id}: {e!r}', file=sys.stderr)
                 falharam.append(m)
                 continue
             if novo is None:
@@ -779,7 +780,7 @@ class BankCog(commands.Cog):
                                             ('withdrawal', 'Saldo zerado — pagamento efetuado',
                                              interaction.user.display_name))
             except Exception as e:
-                print(f'[zerar_saldo] {m.id}: {e!r}')
+                print(f'[zerar_saldo] {m.id}: {e!r}', file=sys.stderr)
                 falharam.append(m)
                 continue
             results.append((m, old))

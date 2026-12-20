@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import re
+import sys
 import time
 import discord
 from discord.ext import commands, tasks
@@ -178,7 +179,7 @@ class EnergyNotifications(commands.Cog):
             if novo != await database.run_db(_ler_site_config, 'discord_cargos'):
                 await database.run_db(_gravar_site_config, 'discord_cargos', novo)
         except Exception as e:
-            print(f'[broadcast] nao publiquei os cargos: {e!r}')
+            print(f'[broadcast] nao publiquei os cargos: {e!r}', file=sys.stderr)
 
     async def _aviso_broadcast(self, guild, texto):
         try:
@@ -187,7 +188,7 @@ class EnergyNotifications(commands.Cog):
             if channel:
                 await channel.send(texto, allowed_mentions=SEM_MENCOES)
         except Exception as e:
-            print(f'[broadcast] aviso no canal de logs: {e!r}')
+            print(f'[broadcast] aviso no canal de logs: {e!r}', file=sys.stderr)
 
     def _in_backoff(self, key):
         """True se essa rotina falhou repetidamente e ainda está no período de
@@ -324,7 +325,7 @@ class EnergyNotifications(commands.Cog):
             except discord.Forbidden:
                 print(f'[energy] DM bloqueada: {d["player"]}')
             except Exception as e:
-                print(f'[energy] Erro DM {d["player"]}: {e}')
+                print(f'[energy] Erro DM {d["player"]}: {e}', file=sys.stderr)
 
         return sent
 
@@ -348,7 +349,7 @@ class EnergyNotifications(commands.Cog):
                 print(f'[energy] Notificação enviada para {sent} devedores')
             self._record_success('check_pending')
         except Exception as e:
-            print(f'[energy] Erro check_pending: {e}')
+            print(f'[energy] Erro check_pending: {e}', file=sys.stderr)
             self._record_failure('check_pending')
             await self._alert_once('check_pending', str(e))
 
@@ -386,10 +387,10 @@ class EnergyNotifications(commands.Cog):
                     await channel.send(row[1], allowed_mentions=SEM_MENCOES)
                     print(f'[logs] Log postado: {row[1][:50]}...')
                 except Exception as e:
-                    print(f'[logs] Erro ao postar: {e}')
+                    print(f'[logs] Erro ao postar: {e}', file=sys.stderr)
 
         except Exception as e:
-            print(f'[logs] Erro check_logs: {e}')
+            print(f'[logs] Erro check_logs: {e}', file=sys.stderr)
             self._record_failure('check_logs')
             await self._alert_once('check_logs', str(e))
 
@@ -444,7 +445,7 @@ class EnergyNotifications(commands.Cog):
                         f'aparecer o resumo aqui; quem tem DM fechada não recebe.',
                         allowed_mentions=SEM_MENCOES)
             except Exception as e:
-                print(f'[broadcast] nao consegui avisar o inicio: {e!r}')
+                print(f'[broadcast] nao consegui avisar o inicio: {e!r}', file=sys.stderr)
             print(f'[broadcast] enviando para {len(destinatarios)} pessoas (~{minutos} min)')
 
             sent = 0
@@ -458,7 +459,7 @@ class EnergyNotifications(commands.Cog):
                     failed += 1
                 except Exception as e:
                     failed += 1
-                    print(f'[broadcast] Erro DM {member.display_name}: {e}')
+                    print(f'[broadcast] Erro DM {member.display_name}: {e}', file=sys.stderr)
                 # Pausa entre DMs — sem isso, num servidor grande o loop estourava o
                 # rate limit global do Discord e travava os outros comandos do bot
                 # enquanto o broadcast rodava.
@@ -480,7 +481,7 @@ class EnergyNotifications(commands.Cog):
                 pass
 
         except Exception as e:
-            print(f'[broadcast] Erro check_broadcast: {e}')
+            print(f'[broadcast] Erro check_broadcast: {e}', file=sys.stderr)
             self._record_failure('check_broadcast')
             await self._alert_once('check_broadcast', str(e))
 
@@ -528,7 +529,7 @@ class EnergyNotifications(commands.Cog):
 
             print(f'[energy] Cobrança semanal enviada para {sent} devedores')
         except Exception as e:
-            print(f'[energy] Erro weekly_check: {e}')
+            print(f'[energy] Erro weekly_check: {e}', file=sys.stderr)
             self._record_failure('weekly_check')
             await self._alert_once('weekly_check', str(e))
 

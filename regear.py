@@ -23,6 +23,7 @@ Regras decididas com a liderança em 16/11/2026.
 import asyncio
 import json
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 
 import discord
@@ -961,7 +962,7 @@ async def atualizar_carrinho(channel, pid):
         msg = await channel.fetch_message(int(pedido['msg_id']))
         await msg.edit(embed=montar_embed(pedido, itens), view=montar_view(pedido))
     except Exception as e:
-        print(f'[regear] carrinho #{pid} não atualizado: {e!r}')
+        print(f'[regear] carrinho #{pid} não atualizado: {e!r}', file=sys.stderr)
 
 
 def pecas_digitadas(texto):
@@ -1007,7 +1008,7 @@ async def atualizar_lista(guild, logar=False):
         try:
             await database.run_db(resolver_digitados)
         except Exception as e:
-            print(f'[regear] peças digitadas não resolvidas: {e!r}')   # lista sai mesmo assim
+            print(f'[regear] peças digitadas não resolvidas: {e!r}', file=sys.stderr)   # lista sai mesmo assim
         agregado = agregar(await database.run_db(linhas_aprovadas))
         if logar:
             # Cópia da lista no log ao ligar: dá pra conferir sem abrir o Discord.
@@ -1033,7 +1034,7 @@ async def atualizar_lista(guild, logar=False):
             print(f'[regear] o Discord recusou editar a lista de compras (edições demais); '
                   f'postei outra em #{canal.name}')
     except Exception as e:
-        print(f'[regear] lista de compras não atualizada: {e!r}')
+        print(f'[regear] lista de compras não atualizada: {e!r}', file=sys.stderr)
 
 
 async def _postar_lista_de_novo(canal, agregado):
@@ -1108,7 +1109,7 @@ async def ao_fechar_ticket(channel, guild, quem=None):
                        f'#{r[0] if r else "?"} **{antes}**. O pedido foi cancelado e saiu da lista de compras. '
                        'Reabra o ticket para ele voltar.')
     except Exception as e:
-        print(f'[regear] cancelar ao fechar {channel.id}: {e!r}')
+        print(f'[regear] cancelar ao fechar {channel.id}: {e!r}', file=sys.stderr)
 
 
 async def ao_reabrir_ticket(channel, guild, quem):
@@ -1116,7 +1117,7 @@ async def ao_reabrir_ticket(channel, guild, quem):
     try:
         r = await database.run_db(restaurar_por_canal, channel.id)
     except Exception as e:
-        print(f'[regear] devolver pedido ao reabrir {channel.id}: {e!r}')
+        print(f'[regear] devolver pedido ao reabrir {channel.id}: {e!r}', file=sys.stderr)
         await channel.send('⚠️ O ticket foi reaberto, mas não consegui devolver o pedido de regear. '
                            'Avise a staff.')
         return
@@ -1185,7 +1186,7 @@ class RegearBotao(discord.ui.DynamicItem[discord.ui.Button],
         try:
             await self._executar(interaction)
         except Exception as e:
-            print(f'[regear] {self.acao} #{self.pid}: {e!r}')
+            print(f'[regear] {self.acao} #{self.pid}: {e!r}', file=sys.stderr)
             await log_channel(interaction.guild, f'⚠️ Erro no regear `{self.acao}` #{self.pid}: {e!r}')
             msg = '❌ Ocorreu um erro inesperado. Avise a liderança.'
             try:
@@ -1817,7 +1818,7 @@ class RegearCog(commands.Cog):
             await database.run_db(init_tabelas)
             self._tabelas_ok = True
         except Exception as e:
-            print(f'[regear] tabelas não criadas: {e!r}')
+            print(f'[regear] tabelas não criadas: {e!r}', file=sys.stderr)
 
     async def cog_load(self):
         await self._garantir_tabelas()
@@ -1825,7 +1826,7 @@ class RegearCog(commands.Cog):
             for aviso in await database.run_db(corrigir_slots_salvos):
                 print('[regear] slot: ' + aviso)
         except Exception as e:
-            print(f'[regear] conferência de slots falhou: {e!r}')
+            print(f'[regear] conferência de slots falhou: {e!r}', file=sys.stderr)
         self.pagos_no_site.start()
         self.conferir_mortes.start()
 
@@ -1852,7 +1853,7 @@ class RegearCog(commands.Cog):
         try:
             itens = await database.run_db(itens_para_conferir, 3)
         except Exception as e:
-            print(f'[regear] conferência de mortes: {e!r}')
+            print(f'[regear] conferência de mortes: {e!r}', file=sys.stderr)
             return
         cache, mexidos, usadas_agora = {}, set(), set()
         for item in itens:
@@ -1887,7 +1888,7 @@ class RegearCog(commands.Cog):
                 if r[0] in ('conferido', 'nao_achou'):
                     mexidos.add((item['channel_id'], item['pedido_id']))
             except Exception as e:
-                print(f"[regear] conferência item {item['id']}: {e!r}")
+                print(f"[regear] conferência item {item['id']}: {e!r}", file=sys.stderr)
         for canal_id, pid in mexidos:
             canal = self.bot.get_channel(int(canal_id)) if str(canal_id).isdigit() else None
             if canal is not None:
@@ -1912,7 +1913,7 @@ class RegearCog(commands.Cog):
         try:
             pedidos = await database.run_db(concluir_pagos_pelo_site)
         except Exception as e:
-            print(f'[regear] pagos pelo site: {e!r}')
+            print(f'[regear] pagos pelo site: {e!r}', file=sys.stderr)
             return
         for pedido in pedidos:
             canal = self.bot.get_channel(int(pedido['channel_id']))                 if str(pedido['channel_id']).isdigit() else None
@@ -1925,13 +1926,13 @@ class RegearCog(commands.Cog):
                         await avisar_pago_sem_ticket(g, pedido, (pedido['pago_por'] or 'site') + ' (site)',
                                                      lista=False)
                     except Exception as e:
-                        print(f'[regear] aviso do pedido #{pedido["id"]} sem ticket: {e!r}')
+                        print(f'[regear] aviso do pedido #{pedido["id"]} sem ticket: {e!r}', file=sys.stderr)
                 continue
             try:
                 await avisar_pago(canal, canal.guild, pedido, (pedido['pago_por'] or 'site') + ' (site)',
                                   lista=False)
             except Exception as e:
-                print(f'[regear] aviso do pedido #{pedido["id"]} pago no site: {e!r}')
+                print(f'[regear] aviso do pedido #{pedido["id"]} pago no site: {e!r}', file=sys.stderr)
         if pedidos:
             # Uma vez só, no fim da volta (antes era uma edição por pedido pago).
             for g in self.bot.guilds:
@@ -1944,7 +1945,7 @@ class RegearCog(commands.Cog):
         try:
             marca = await database.run_db(database.get_config, EDITADO_KEY)
         except Exception as e:
-            print(f'[regear] edição no site: {e!r}')
+            print(f'[regear] edição no site: {e!r}', file=sys.stderr)
             return
         visto = getattr(self, '_editado_visto', None)
         primeira = visto is None
@@ -1956,13 +1957,13 @@ class RegearCog(commands.Cog):
         try:
             await database.run_db(resolver_digitados)
         except Exception as e:
-            print(f'[regear] peças digitadas (edição no site): {e!r}')
+            print(f'[regear] peças digitadas (edição no site): {e!r}', file=sys.stderr)
         for g in self.bot.guilds:
             pedir_lista(g)
         try:
             abertos = await database.run_db(pedidos_aprovados)
         except Exception as e:
-            print(f'[regear] pedidos aprovados (edição no site): {e!r}')
+            print(f'[regear] pedidos aprovados (edição no site): {e!r}', file=sys.stderr)
             return
         for pid, canal_id in abertos:
             canal = self.bot.get_channel(int(canal_id)) if str(canal_id).isdigit() else None
@@ -1979,7 +1980,7 @@ class RegearCog(commands.Cog):
         try:
             mudou, nao_achados = await database.run_db(resolver_digitados)
         except Exception as e:
-            print(f'[regear] peças digitadas: {e!r}')
+            print(f'[regear] peças digitadas: {e!r}', file=sys.stderr)
             return
         novos = [n for n in nao_achados if n not in self._ja_logados]
         if novos:
@@ -2000,7 +2001,7 @@ class RegearCog(commands.Cog):
         try:
             parados = await database.run_db(pedidos_parados)
         except Exception as e:
-            print(f'[regear] tickets parados: {e!r}')
+            print(f'[regear] tickets parados: {e!r}', file=sys.stderr)
             return
         from tickets import arquivar_ticket
         for pid, canal_id, discord_id, fechar in parados:
@@ -2022,7 +2023,7 @@ class RegearCog(commands.Cog):
                                      allowed_mentions=discord.AllowedMentions(users=True, everyone=False,
                                                                               roles=False))
             except Exception as e:
-                print(f'[regear] ticket parado #{pid}: {e!r}')
+                print(f'[regear] ticket parado #{pid}: {e!r}', file=sys.stderr)
 
     async def _limpar_orfaos(self):
         try:
@@ -2047,7 +2048,7 @@ class RegearCog(commands.Cog):
                 for g in self.bot.guilds:
                     pedir_lista(g)
         except Exception as e:
-            print(f'[regear] limpeza de pedidos sem ticket: {e!r}')
+            print(f'[regear] limpeza de pedidos sem ticket: {e!r}', file=sys.stderr)
 
     @pagos_no_site.before_loop
     async def _esperar_bot(self):
@@ -2070,7 +2071,7 @@ class RegearCog(commands.Cog):
         try:
             await database.run_db(resolver_digitados)
         except Exception as e:
-            print(f'[regear] peças digitadas não resolvidas: {e!r}')
+            print(f'[regear] peças digitadas não resolvidas: {e!r}', file=sys.stderr)
         agregado = agregar(await database.run_db(linhas_aprovadas))
         msg = await interaction.followup.send(embed=embed_lista(agregado), wait=True)
         await database.run_db(database.set_config, LISTA_KEY, f'{msg.channel.id}:{msg.id}')

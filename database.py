@@ -5,6 +5,7 @@ OTIMIZADO: todas as funcoes protegidas contra vazamento de conexao
 
 import asyncio
 import functools
+import sys
 import os, socket, threading
 from concurrent.futures import ThreadPoolExecutor
 import pg8000.dbapi
@@ -97,7 +98,7 @@ def sem_nagle(conn):
     try:
         conn._usock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     except Exception as e:
-        print(f'[DB] TCP_NODELAY: {e!r}')
+        print(f'[DB] TCP_NODELAY: {e!r}', file=sys.stderr)
     return conn
 
 def release(conn):
@@ -216,10 +217,10 @@ def init_db():
             conn.commit()
         except Exception as e:
             conn.rollback()
-            print('[DB] indice tickets_um_aberto_v2 NAO criado: ' + repr(e))
-            print('[DB] provavelmente ha tickets abertos duplicados. Consulta pra achar:')
+            print('[DB] indice tickets_um_aberto_v2 NAO criado: ' + repr(e), file=sys.stderr)
+            print('[DB] provavelmente ha tickets abertos duplicados. Consulta pra achar:', file=sys.stderr)
             print("[DB]   SELECT discord_id, ticket_type, COUNT(*) FROM tickets "
-                  "WHERE status='open' GROUP BY 1,2 HAVING COUNT(*) > 1;")
+                  "WHERE status='open' GROUP BY 1,2 HAVING COUNT(*) > 1;", file=sys.stderr)
         c.execute('''CREATE TABLE IF NOT EXISTS ticket_messages (
             ticket_type TEXT PRIMARY KEY, title TEXT NOT NULL, message TEXT NOT NULL)''')
         c.execute('''CREATE TABLE IF NOT EXISTS welcome_config (
@@ -265,7 +266,7 @@ def init_db():
             except Exception as e:
                 # Índice ausente degrada desempenho, não quebra nada — não pode
                 # impedir o bot de subir.
-                print(f'[DB] indice {idx} nao criado: {e!r}')
+                print(f'[DB] indice {idx} nao criado: {e!r}', file=sys.stderr)
 
         # Rastreia o aviso de "membro saiu com saldo positivo" — cada linha vira
         # uma View com custom_id dinâmico (xnm:confiscar:<id>), igual ao padrão de
@@ -368,7 +369,7 @@ def get_config(key, estrito=False):
         row = c.fetchone()
         return row[0] if row else ''
     except Exception as e:
-        print(f'[get_config] {key}: {e!r}')
+        print(f'[get_config] {key}: {e!r}', file=sys.stderr)
         if estrito:
             raise
         return ''
@@ -433,7 +434,7 @@ def get_saldos_divergentes():
         return [(r[0], r[1], float(r[2]), float(r[3]), float(r[4]))
                 for r in c.fetchall() if str(r[0]) not in tesouraria]
     except Exception as e:
-        print(f'[get_saldos_divergentes] {e!r}')
+        print(f'[get_saldos_divergentes] {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -484,7 +485,7 @@ def get_permission_roles(permission):
         c.execute('SELECT role_name FROM permissions WHERE permission=%s', (permission,))
         return [r[0] for r in c.fetchall()]
     except Exception as e:
-        print(f'[get_permission_roles] {e!r}')
+        print(f'[get_permission_roles] {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -517,7 +518,7 @@ def get_all_permissions():
             result.setdefault(row[0], []).append(row[1])
         return result
     except Exception as e:
-        print(f'[get_all_permissions] {e!r}')
+        print(f'[get_all_permissions] {e!r}', file=sys.stderr)
         return {}
     finally:
         release(conn)
@@ -544,7 +545,7 @@ def get_player(discord_id):
         row = c.fetchone()
         return {'discord_id': row[0], 'username': row[1], 'balance': float(row[2])} if row else None
     except Exception as e:
-        print(f'[get_player] {e!r}')
+        print(f'[get_player] {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -581,7 +582,7 @@ def buscar_jogador_por_nome(termo, limite=10):
     except Exception as e:
         # Devolver [] mudo faria "nao achei ninguem" e "o banco caiu" virarem a
         # mesma resposta na tela. Quem chama distingue pelo None.
-        print(f'[buscar_jogador_por_nome] {termo!r}: {e!r}')
+        print(f'[buscar_jogador_por_nome] {termo!r}: {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -638,10 +639,10 @@ def rastrear_discord_id(discord_id):
             except Exception as e:
                 # Tabela que nao existe mais (ou coluna renomeada) nao pode derrubar
                 # a busca inteira — registra e segue pras outras.
-                print(f'[rastrear] {tabela}: {e!r}')
+                print(f'[rastrear] {tabela}: {e!r}', file=sys.stderr)
         return achados
     except Exception as e:
-        print(f'[rastrear_discord_id] {e!r}')
+        print(f'[rastrear_discord_id] {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -675,7 +676,7 @@ def get_player_balance_display(discord_id):
     try:
         return True, get_player_balance(discord_id)
     except Exception as e:
-        print(f'[get_player_balance_display] {discord_id}: {e!r}')
+        print(f'[get_player_balance_display] {discord_id}: {e!r}', file=sys.stderr)
         return False, 0.0
 
 def get_player_rank(discord_id):
@@ -688,7 +689,7 @@ def get_player_rank(discord_id):
                 return i
         return 0
     except Exception as e:
-        print(f'[get_player_rank] {e!r}')
+        print(f'[get_player_rank] {e!r}', file=sys.stderr)
         return 0
     finally:
         release(conn)
@@ -872,7 +873,7 @@ def get_all_balances():
         c.execute('SELECT discord_id, username, balance FROM players WHERE balance >= 0.5 ORDER BY balance DESC')
         return [{'discord_id': r[0], 'username': r[1], 'balance': r[2]} for r in c.fetchall()]
     except Exception as e:
-        print(f'[get_all_balances] {e!r}')
+        print(f'[get_all_balances] {e!r}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -1034,7 +1035,7 @@ def add_event_participant(event_id, discord_id, username, weight=100.0):
         except Exception as e:
             conn.rollback()
             if not violacao_de_unicidade(e):
-                print(f'[add_event_participant] erro real (não é duplicata): {e!r}')
+                print(f'[add_event_participant] erro real (não é duplicata): {e!r}', file=sys.stderr)
                 return None
             c.execute('UPDATE event_participants SET username=%s WHERE event_id=%s AND discord_id=%s', (username, event_id, discord_id))
             conn.commit()
@@ -1092,7 +1093,7 @@ def get_ticket_message(ticket_type):
         row = c.fetchone()
         return {'ticket_type': row[0], 'title': row[1], 'message': row[2]} if row else None
     except Exception as e:
-        print(f'[get_ticket_message] {e!r}')
+        print(f'[get_ticket_message] {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -1135,7 +1136,7 @@ def reopen_ticket_db(channel_id):
             conn.rollback()
         except Exception:
             pass
-        print(f'[reopen_ticket_db] {channel_id}: {e!r}')
+        print(f'[reopen_ticket_db] {channel_id}: {e!r}', file=sys.stderr)
         return False
     finally:
         release(conn)
@@ -1151,7 +1152,7 @@ def get_closed_tickets():
         return [{'channel_id': r[0], 'username': r[1], 'ticket_type': r[2]}
                 for r in c.fetchall()]
     except Exception as e:
-        print(f'[get_closed_tickets] {e!r}')
+        print(f'[get_closed_tickets] {e!r}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -1174,7 +1175,7 @@ def delete_tickets(channel_ids):
             conn.rollback()
         except Exception:
             pass
-        print(f'[delete_tickets] {e!r}')
+        print(f'[delete_tickets] {e!r}', file=sys.stderr)
         return 0
     finally:
         release(conn)
@@ -1190,7 +1191,7 @@ def get_ticket_type_by_channel(channel_id):
         row = c.fetchone()
         return row[0] if row else None
     except Exception as e:
-        print(f'[get_ticket_type_by_channel] {e!r}')
+        print(f'[get_ticket_type_by_channel] {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -1274,7 +1275,7 @@ def reservar_ticket(discord_id, username, ticket_type):
         if violacao_de_unicidade(e):
             print(f'[reservar_ticket] {discord_id}/{ticket_type}: ja tem um aberto')
             return None
-        print(f'[reservar_ticket] {discord_id}/{ticket_type}: {e!r}')
+        print(f'[reservar_ticket] {discord_id}/{ticket_type}: {e!r}', file=sys.stderr)
         return 'erro'
     finally:
         release(conn)
@@ -1289,7 +1290,7 @@ def confirmar_ticket(ticket_id, channel_id):
         conn.commit()
         return c.rowcount > 0
     except Exception as e:
-        print(f'[confirmar_ticket] {e!r}')
+        print(f'[confirmar_ticket] {e!r}', file=sys.stderr)
         return False
     finally:
         release(conn)
@@ -1306,7 +1307,7 @@ def cancelar_reserva_ticket(ticket_id):
         conn.commit()
         return c.rowcount > 0
     except Exception as e:
-        print(f'[cancelar_reserva_ticket] {e!r}')
+        print(f'[cancelar_reserva_ticket] {e!r}', file=sys.stderr)
         return False
     finally:
         release(conn)
@@ -1321,7 +1322,7 @@ def get_welcome_config():
         row = c.fetchone()
         return {'id': row[0], 'title': row[1], 'message': row[2], 'channel_id': row[3]} if row else None
     except Exception as e:
-        print(f'[get_welcome_config] {e!r}')
+        print(f'[get_welcome_config] {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -1343,7 +1344,7 @@ def get_event_templates():
         c.execute('SELECT id, name, title, description, slots FROM event_templates ORDER BY name')
         return [{'id':r[0],'name':r[1],'title':r[2],'description':r[3],'slots':r[4]} for r in c.fetchall()]
     except Exception as e:
-        print(f'[get_event_templates] {e!r}')
+        print(f'[get_event_templates] {e!r}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -1434,7 +1435,7 @@ def get_pending_splits_unposted():
                  'num_players': r[7], 'participants_json': r[8], 'submitted_by': r[9],
                  'event_title': r[10] or f'Evento #{r[1]}'} for r in c.fetchall()]
     except Exception as e:
-        print(f'[pending_splits] erro ao listar não postados: {e}')
+        print(f'[pending_splits] erro ao listar não postados: {e}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -1449,7 +1450,7 @@ def get_posted_pending_splits():
         c.execute("SELECT id FROM pending_splits WHERE status='pending' AND discord_message_id IS NOT NULL AND discord_message_id != ''")
         return [{'id': r[0]} for r in c.fetchall()]
     except Exception as e:
-        print(f'[pending_splits] erro ao listar postados: {e}')
+        print(f'[pending_splits] erro ao listar postados: {e}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -1676,7 +1677,7 @@ def revert_event_approval(event_id):
         conn.commit()
         return ok
     except Exception as e:
-        print(f'[revert_event_approval] {e!r}')
+        print(f'[revert_event_approval] {e!r}', file=sys.stderr)
         return False
     finally:
         release(conn)
@@ -1696,7 +1697,7 @@ def revert_pending_split(split_id):
         conn.commit()
         return ok
     except Exception as e:
-        print(f'[revert_pending_split] {e!r}')
+        print(f'[revert_pending_split] {e!r}', file=sys.stderr)
         return False
     finally:
         release(conn)
@@ -1729,7 +1730,7 @@ def purge_strike_add(discord_id, albion_nick):
         conn.commit()
         return int(row[0]) if row else 1
     except Exception as e:
-        print(f'[purge_strikes] erro ao registrar: {e}')
+        print(f'[purge_strikes] erro ao registrar: {e}', file=sys.stderr)
         return 1
     finally:
         release(conn)
@@ -1742,7 +1743,7 @@ def purge_strike_clear(discord_id):
         c.execute('DELETE FROM purge_strikes WHERE discord_id=%s', (discord_id,))
         conn.commit()
     except Exception as e:
-        print(f'[purge_strikes] erro ao limpar: {e}')
+        print(f'[purge_strikes] erro ao limpar: {e}', file=sys.stderr)
     finally:
         release(conn)
 
@@ -1828,7 +1829,7 @@ def get_pending_member_departures():
         c.execute("SELECT id FROM member_departures WHERE status='pending' AND message_id != ''")
         return [{'id': r[0]} for r in c.fetchall()]
     except Exception as e:
-        print(f'[member_departures] erro ao listar pendentes: {e}')
+        print(f'[member_departures] erro ao listar pendentes: {e}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -1964,7 +1965,7 @@ def assign_slot(event_id, slot_number, discord_id, username):
         if violacao_de_unicidade(e):
             print(f'[assign_slot] slot {slot_number} do evento {event_id} ja ocupado')
             return 'already_taken'
-        print(f'[assign_slot] evento={event_id} slot={slot_number} {e!r}')
+        print(f'[assign_slot] evento={event_id} slot={slot_number} {e!r}', file=sys.stderr)
         return 'erro'
     finally:
         release(conn)
@@ -1990,7 +1991,7 @@ def unassign_slot(event_id, slot_number, discord_id):
             conn.rollback()
         except Exception:
             pass
-        print(f'[unassign_slot] evento={event_id} slot={slot_number} {e!r}')
+        print(f'[unassign_slot] evento={event_id} slot={slot_number} {e!r}', file=sys.stderr)
         return None
     finally:
         release(conn)
@@ -2025,7 +2026,7 @@ def get_pending_post_events():
         c.execute("SELECT * FROM scheduled_events WHERE status='pending_post' ORDER BY id")
         return [_row_to_dict(r, SCHED_KEYS) for r in c.fetchall()]
     except Exception as e:
-        print(f'[get_pending_post_events] {e!r}')
+        print(f'[get_pending_post_events] {e!r}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -2074,7 +2075,7 @@ def requeue_stuck_events():
         conn.commit()
         return n
     except Exception as e:
-        print(f'[requeue_stuck_events] {e!r}')
+        print(f'[requeue_stuck_events] {e!r}', file=sys.stderr)
         return 0
     finally:
         release(conn)
@@ -2092,7 +2093,7 @@ def get_pending_delete_events():
         c.execute("SELECT * FROM scheduled_events WHERE status='pending_delete' ORDER BY id")
         return [_row_to_dict(r, SCHED_KEYS) for r in c.fetchall()]
     except Exception as e:
-        print(f'[get_pending_delete_events] {e!r}')
+        print(f'[get_pending_delete_events] {e!r}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -2116,7 +2117,7 @@ def delete_scheduled_event(event_id):
             conn.rollback()
         except Exception:
             pass
-        print(f'[delete_scheduled_event] {event_id}: {e!r}')
+        print(f'[delete_scheduled_event] {event_id}: {e!r}', file=sys.stderr)
         return False
     finally:
         release(conn)
@@ -2133,7 +2134,7 @@ def get_pending_reopen_events():
         c.execute("SELECT * FROM scheduled_events WHERE status='pending_reopen' ORDER BY id")
         return [_row_to_dict(r, SCHED_KEYS) for r in c.fetchall()]
     except Exception as e:
-        print(f'[get_pending_reopen_events] {e!r}')
+        print(f'[get_pending_reopen_events] {e!r}', file=sys.stderr)
         return []
     finally:
         release(conn)
@@ -2204,7 +2205,7 @@ def vigia_bater(servico='bot'):
         conn.commit()
         return True
     except Exception as e:
-        print(f'[vigia_bater] {e!r}')
+        print(f'[vigia_bater] {e!r}', file=sys.stderr)
         return False
     finally:
         release(conn)

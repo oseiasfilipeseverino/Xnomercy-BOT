@@ -5,6 +5,7 @@ Posta todo domingo às 20h BRT um resumo da semana.
 
 import cores
 import discord
+import sys
 from discord.ext import commands, tasks
 import datetime
 
@@ -82,7 +83,7 @@ class WeeklyReportCog(commands.Cog):
                     c.execute(sql)
                     linhas = c.fetchall()
                 except Exception as e:
-                    print(f'[weekly_report] {nome} indisponivel: {e}')
+                    print(f'[weekly_report] {nome} indisponivel: {e}', file=sys.stderr)
                     try:
                         conn.rollback()   # transação abortada recusa a próxima consulta
                     except Exception:
@@ -212,7 +213,7 @@ class WeeklyReportCog(commands.Cog):
             print('[weekly_report] Relatorio semanal postado!')
 
         except Exception as e:
-            print(f'[weekly_report] Erro: {e}')
+            print(f'[weekly_report] Erro: {e}', file=sys.stderr)
 
     @weekly_report_task.before_loop
     async def before_weekly(self):

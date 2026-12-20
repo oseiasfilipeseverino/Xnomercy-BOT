@@ -234,7 +234,7 @@ class AdvertenciasCog(commands.Cog):
         try:
             pedido = await database.run_db(_tirar_da_fila)
         except Exception as e:
-            print(f'[advertencia] fila: {e!r}')
+            print(f'[advertencia] fila: {e!r}', file=sys.stderr)
             return
         if not pedido:
             return
@@ -247,12 +247,12 @@ class AdvertenciasCog(commands.Cog):
         try:
             resumo = await self.aplicar(guild, separar_nicks(nicks), motivo, autor or 'fila')
         except Exception as e:
-            print(f'[advertencia] pedido {pedido_id}: {e!r}')
+            print(f'[advertencia] pedido {pedido_id}: {e!r}', file=sys.stderr)
             resumo = f'❌ Erro no meio do envio ({e!r}). Confira /advertencias antes de pedir de novo.'
         try:
             await database.run_db(_fechar_pedido, pedido_id, resumo)
         except Exception as e:
-            print(f'[advertencia] fechar pedido {pedido_id}: {e!r}')
+            print(f'[advertencia] fechar pedido {pedido_id}: {e!r}', file=sys.stderr)
 
     @checar_fila.before_loop
     async def _antes_da_fila(self):
@@ -269,7 +269,7 @@ class AdvertenciasCog(commands.Cog):
                                               motivo, autor)
             except Exception as e:
                 erros.append(nick)
-                print(f'[advertencia] erro ao gravar {nick}: {e!r}')
+                print(f'[advertencia] erro ao gravar {nick}: {e!r}', file=sys.stderr)
                 continue
             rotulo = f'{nick} ({total}/{LIMITE})'
             if total >= LIMITE:
@@ -286,7 +286,7 @@ class AdvertenciasCog(commands.Cog):
                 sem_dm.append(rotulo)
             except Exception as e:
                 sem_dm.append(rotulo)
-                print(f'[advertencia] erro DM {nick}: {e!r}')
+                print(f'[advertencia] erro DM {nick}: {e!r}', file=sys.stderr)
 
         partes = [f'⚠️ **Advertência** — {motivo}', f'Registradas: {len(lista) - len(erros)} de {len(lista)}']
         if enviados:

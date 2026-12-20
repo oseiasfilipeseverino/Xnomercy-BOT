@@ -7,6 +7,7 @@ Remove Membro, adiciona Amigo, troca [NM] por [AMG].
 import cores
 import asyncio
 import re
+import sys
 import time
 import unicodedata
 import discord
@@ -465,7 +466,7 @@ class AutoPurgeCog(commands.Cog):
                             + 'Ajustando o apelido, o auto-purge volta a conferir sozinho.',
                             allowed_mentions=SEM_MENCOES)
                 except Exception as e:
-                    print(f'[auto_purge] nao consegui avisar sobre apelidos: {e!r}')
+                    print(f'[auto_purge] nao consegui avisar sobre apelidos: {e!r}', file=sys.stderr)
 
             # ── CONFIRMAÇÃO AO VIVO, ANTES DE MEXER EM CARGO ────────────────────
             # Pedido do Oseias em 06/09: "pode rebaixar, mas deve confirmar se
@@ -508,7 +509,7 @@ class AutoPurgeCog(commands.Cog):
                                 f'{motivo}. Nada foi alterado — o proximo ciclo confere de novo.',
                                 allowed_mentions=SEM_MENCOES)
                     except Exception as e:
-                        print(f'[auto_purge] nao consegui avisar sobre a confirmacao: {e!r}')
+                        print(f'[auto_purge] nao consegui avisar sobre a confirmacao: {e!r}', file=sys.stderr)
                     return
 
                 # Quem reapareceu na segunda busca NÃO sai da fila em silêncio: é
@@ -537,7 +538,7 @@ class AutoPurgeCog(commands.Cog):
                                 f'({nomes}). A primeira consulta a API veio incompleta.',
                                 allowed_mentions=SEM_MENCOES)
                     except Exception as e:
-                        print(f'[auto_purge] nao consegui avisar sobre reaparecidos: {e!r}')
+                        print(f'[auto_purge] nao consegui avisar sobre reaparecidos: {e!r}', file=sys.stderr)
 
                 if not to_purge:
                     print('[auto_purge] todos reapareceram na confirmacao — nada a fazer')
@@ -569,7 +570,7 @@ class AutoPurgeCog(commands.Cog):
                 except discord.Forbidden:
                     print(f'[auto_purge] Sem permissao para alterar {member.display_name}')
                 except Exception as e:
-                    print(f'[auto_purge] Erro ao alterar {member.display_name}: {e}')
+                    print(f'[auto_purge] Erro ao alterar {member.display_name}: {e}', file=sys.stderr)
 
             if not changed:
                 print(f'[auto_purge] Todos ok ({checked} com [NM] checados)')
@@ -607,7 +608,7 @@ class AutoPurgeCog(commands.Cog):
             await channel.send(embed=embed)
 
         except Exception as e:
-            print(f'[auto_purge] Erro: {e}')
+            print(f'[auto_purge] Erro: {e}', file=sys.stderr)
 
     @purge_check_task.before_loop
     async def before_purge(self):

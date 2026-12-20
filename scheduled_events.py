@@ -9,6 +9,7 @@ import cores
 import asyncio
 import json
 import discord
+import sys
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone, timedelta
@@ -54,7 +55,7 @@ def parse_slots(slots_json):
     try:
         return json.loads(slots_json)
     except Exception as e:
-        print(f'[parse_slots] {e!r}')
+        print(f'[parse_slots] {e!r}', file=sys.stderr)
         return []
 
 
@@ -70,7 +71,7 @@ def build_embed(event, assignments, emojis=None):
             dt = dt.replace(tzinfo=BRT)
         time_str = dt.astimezone(BRT).strftime("%d/%m/%Y as %H:%M BRT")
     except Exception as e:
-        print(f'[hora do evento] {e!r}')
+        print(f'[hora do evento] {e!r}', file=sys.stderr)
         time_str = str(event["scheduled_time"])
 
     embed = discord.Embed(
@@ -183,7 +184,7 @@ class ScheduledEventsCog(commands.Cog):
             event = await database.run_db(
                 database.get_scheduled_event_by_thread_any_status, str(interaction.channel.id))
         except Exception as db_err:
-            print("[conferencia] ERRO DB: " + repr(db_err))
+            print("[conferencia] ERRO DB: " + repr(db_err), file=sys.stderr)
             await interaction.followup.send(
                 '⚠️ Falha ao consultar o banco. Tente de novo em instantes.', ephemeral=True)
             return
@@ -198,7 +199,7 @@ class ScheduledEventsCog(commands.Cog):
         except Exception as db_err:
             # Antes o erro virava lista vazia e a conferência dizia "ninguém
             # fechou" com o evento cheio (revisão de 29/10, B-16).
-            print("[conferencia] ERRO DB: " + repr(db_err))
+            print("[conferencia] ERRO DB: " + repr(db_err), file=sys.stderr)
             await interaction.followup.send(
                 '⚠️ Falha ao consultar o banco. Tente de novo em instantes.', ephemeral=True)
             return
@@ -252,7 +253,7 @@ class ScheduledEventsCog(commands.Cog):
                 if await database.run_db(database.reivindicar_evento, event["id"], "pending_post", "posting"):
                     await self._post_event(event)
         except Exception as e:
-            print("[scheduled_events] Erro post_pending_task: " + str(e))
+            print("[scheduled_events] Erro post_pending_task: " + str(e), file=sys.stderr)
 
     @post_pending_task.before_loop
     async def before_post(self):
@@ -268,7 +269,7 @@ class ScheduledEventsCog(commands.Cog):
                 if await database.run_db(database.reivindicar_evento, event["id"], "pending_reopen", "reopening"):
                     await self._reopen_event(event)
         except Exception as e:
-            print("[scheduled_events] Erro reopen_pending_task: " + str(e))
+            print("[scheduled_events] Erro reopen_pending_task: " + str(e), file=sys.stderr)
 
     @reopen_pending_task.before_loop
     async def before_reopen(self):
@@ -285,7 +286,7 @@ class ScheduledEventsCog(commands.Cog):
                 if await database.run_db(database.reivindicar_evento, event["id"], "pending_delete", "deleting"):
                     await self._delete_event(event)
         except Exception as e:
-            print("[scheduled_events] Erro delete_pending_task: " + str(e))
+            print("[scheduled_events] Erro delete_pending_task: " + str(e), file=sys.stderr)
 
     @delete_pending_task.before_loop
     async def before_delete(self):
@@ -316,7 +317,7 @@ class ScheduledEventsCog(commands.Cog):
             except discord.NotFound:
                 pass          # já não existe — o objetivo era esse mesmo
             except Exception as e:
-                print("[delete] Evento " + str(event_id) + " topico: " + repr(e))
+                print("[delete] Evento " + str(event_id) + " topico: " + repr(e), file=sys.stderr)
 
         message_id = (event.get("message_id") or "").strip()
         channel_id = (event.get("channel_id") or "").strip()
@@ -330,7 +331,7 @@ class ScheduledEventsCog(commands.Cog):
             except discord.NotFound:
                 pass
             except Exception as e:
-                print("[delete] Evento " + str(event_id) + " ping: " + repr(e))
+                print("[delete] Evento " + str(event_id) + " ping: " + repr(e), file=sys.stderr)
 
         await database.run_db(database.delete_scheduled_event, event_id)
 
@@ -359,7 +360,7 @@ class ScheduledEventsCog(commands.Cog):
         except Exception as e:
             # Tópico apagado ou sem acesso — devolve pro estado anterior em vez
             # de deixar o evento preso em "reopening" pra sempre.
-            print("[reopen] Evento " + str(event_id) + " topico inacessivel: " + repr(e))
+            print("[reopen] Evento " + str(event_id) + " topico inacessivel: " + repr(e), file=sys.stderr)
             await database.run_db(database.set_event_status, event_id, "finished")
             return
 
@@ -376,7 +377,7 @@ class ScheduledEventsCog(commands.Cog):
             # Sem conseguir ler quem está inscrito, a releitura não tem base.
             # Volta pra fila: a próxima volta tenta de novo, em vez de o evento
             # ficar preso em 'reopening' até o próximo restart.
-            print("[reopen] Evento " + str(event_id) + " sem ler as inscricoes: " + repr(e))
+            print("[reopen] Evento " + str(event_id) + " sem ler as inscricoes: " + repr(e), file=sys.stderr)
             await database.run_db(database.set_event_status, event_id, "pending_reopen")
             return
 
@@ -407,12 +408,12 @@ class ScheduledEventsCog(commands.Cog):
                 else:
                     await self._reaplicar_saida(event, abs_num, msg.author, alvo_mencionado)
         except Exception as e:
-            print("[reopen] Evento " + str(event_id) + " erro na releitura: " + repr(e))
+            print("[reopen] Evento " + str(event_id) + " erro na releitura: " + repr(e), file=sys.stderr)
 
         try:
             depois = len(await database.run_db(database.get_slot_assignments, event_id))
         except Exception as e:
-            print("[reopen] Evento " + str(event_id) + " sem recontar: " + repr(e))
+            print("[reopen] Evento " + str(event_id) + " sem recontar: " + repr(e), file=sys.stderr)
             depois = antes
         novos  = max(0, depois - antes)
 
@@ -430,7 +431,7 @@ class ScheduledEventsCog(commands.Cog):
                           "foram recuperadas do historico.")
             await thread.send(aviso, allowed_mentions=SEM_MENCOES)
         except Exception as e:
-            print("[reopen] Evento " + str(event_id) + " falha ao avisar no topico: " + repr(e))
+            print("[reopen] Evento " + str(event_id) + " falha ao avisar no topico: " + repr(e), file=sys.stderr)
 
     async def _post_event(self, event):
         """
@@ -455,7 +456,7 @@ class ScheduledEventsCog(commands.Cog):
                     dt = dt.replace(tzinfo=BRT)
                 time_str = dt.astimezone(BRT).strftime("%d/%m/%Y as %H:%M BRT")
             except Exception as e:
-                print(f'[hora do evento] {e!r}')
+                print(f'[hora do evento] {e!r}', file=sys.stderr)
                 time_str = str(event["scheduled_time"])
 
             # Monta o ping
@@ -498,7 +499,7 @@ class ScheduledEventsCog(commands.Cog):
                 try:
                     await msg.delete()
                 except Exception as e2:
-                    print("[scheduled_events] nao consegui apagar a mensagem orfa: " + repr(e2))
+                    print("[scheduled_events] nao consegui apagar a mensagem orfa: " + repr(e2), file=sys.stderr)
                 raise
 
             # Instrucoes no tópico. INSTRUCTIONS é constante fixa, então hoje não
@@ -517,7 +518,7 @@ class ScheduledEventsCog(commands.Cog):
         except Exception as e:
             # Reverte para pending_post para nova tentativa no próximo ciclo
             await database.run_db(database.set_event_status, event["id"], "pending_post")
-            print("[scheduled_events] Erro ao postar evento '" + str(event.get("title","?")) + "': " + str(e))
+            print("[scheduled_events] Erro ao postar evento '" + str(event.get("title","?")) + "': " + str(e), file=sys.stderr)
 
     async def _reaplicar_saida(self, event, abs_num, autor, alvo_mencionado):
         """Uma saída do histórico, com a mesma regra do _sair_do_slot, sem responder.
@@ -531,7 +532,7 @@ class ScheduledEventsCog(commands.Cog):
             organiza = (str(event.get("created_by", "")) == autor.display_name
                         or (hasattr(autor, "roles") and can_manage_events(autor)))
         except Exception as e:
-            print("[reopen] permissao de " + str(autor.id) + ": " + repr(e))
+            print("[reopen] permissao de " + str(autor.id) + ": " + repr(e), file=sys.stderr)
             organiza = False
         if alvo_mencionado and not organiza:
             return    # na hora também foi recusado
@@ -541,7 +542,7 @@ class ScheduledEventsCog(commands.Cog):
             try:
                 dono = await database.run_db(database.get_slot_owner, event_id, abs_num)
             except Exception as e:
-                print("[reopen] dono do slot " + str(abs_num) + ": " + repr(e))
+                print("[reopen] dono do slot " + str(abs_num) + ": " + repr(e), file=sys.stderr)
                 return
             if dono:
                 await database.run_db(database.unassign_slot, event_id, abs_num, dono)
@@ -578,7 +579,7 @@ class ScheduledEventsCog(commands.Cog):
             try:
                 current = await database.run_db(database.get_player_slot, event["id"], discord_id)
             except Exception as e:
-                print(f"[slots] get_player_slot: {e!r}")
+                print(f"[slots] get_player_slot: {e!r}", file=sys.stderr)
                 current = None
             if current is None:
                 texto = "Voce ja esta em outro slot deste evento. Saia dele primeiro (numero negativo)."
@@ -646,7 +647,7 @@ class ScheduledEventsCog(commands.Cog):
             except Exception as e:
                 # Antes o erro virava "ninguém no slot" e a staff lia "Você
                 # não está no slot" (revisão de 29/10, B-23).
-                print(f"[slots] get_slot_owner: {e!r}")
+                print(f"[slots] get_slot_owner: {e!r}", file=sys.stderr)
                 await self._responder_e_limpar(
                     message, "Não consegui tirar agora (falha no banco). Tente de novo em instantes.")
                 return False
@@ -721,7 +722,7 @@ class ScheduledEventsCog(commands.Cog):
             # Falha de banco não pode mais sumir em silêncio: a pessoa precisa
             # saber que o número dela NÃO foi registrado, senão ela acha que
             # fechou o slot e ninguém percebe até a hora do evento.
-            print("[slots] ERRO DB: " + repr(db_err))
+            print("[slots] ERRO DB: " + repr(db_err), file=sys.stderr)
             try:
                 reply = await message.reply(
                     "⚠️ Falha ao registrar seu slot agora. **Digite o numero de novo.**",
@@ -743,7 +744,7 @@ class ScheduledEventsCog(commands.Cog):
                 encerrado = await database.run_db(
                     database.get_scheduled_event_by_thread_any_status, str(message.channel.id))
             except Exception as db_err:
-                print("[slots] ERRO DB (any_status): " + str(db_err))
+                print("[slots] ERRO DB (any_status): " + str(db_err), file=sys.stderr)
                 return
 
             if not encerrado:
@@ -799,7 +800,7 @@ class ScheduledEventsCog(commands.Cog):
         try:
             reply = await message.reply(texto, mention_author=False)
         except Exception as e:
-            print(f'[slots] nao consegui responder: {e!r}')
+            print(f'[slots] nao consegui responder: {e!r}', file=sys.stderr)
             return
         await asyncio.sleep(segundos)
         for alvo in (reply, message):
@@ -845,7 +846,7 @@ class ScheduledEventsCog(commands.Cog):
                 return
             await msg.edit(embed=embed)
         except Exception as e:
-            print(f"[scheduled_events] Erro update embed (evento {event_id}): {e}")
+            print(f"[scheduled_events] Erro update embed (evento {event_id}): {e}", file=sys.stderr)
 
     # ── Notificações via DM ────────────────────────────────────────────────────
     @tasks.loop(minutes=1)
@@ -891,7 +892,7 @@ class ScheduledEventsCog(commands.Cog):
                         await self._notify_dm(event, 15, max(1, round(diff)))
 
         except Exception as e:
-            print("[scheduled_events] Erro notification_task: " + str(e))
+            print("[scheduled_events] Erro notification_task: " + str(e), file=sys.stderr)
 
     @notification_task.before_loop
     async def before_notif(self):
@@ -905,12 +906,12 @@ class ScheduledEventsCog(commands.Cog):
             # Sem a lista não dá pra avisar ninguém: solta a marca pra a próxima
             # volta tentar, em vez de o aviso sumir com "0 DMs".
             print("[scheduled_events] aviso de " + str(aviso) + " min do evento "
-                  + str(event["id"]) + " adiado: " + repr(e))
+                  + str(event["id"]) + " adiado: " + repr(e), file=sys.stderr)
             try:
                 await database.run_db(database.update_scheduled_event_notify, event["id"],
                                       **{"notify_" + str(aviso): 0})
             except Exception as e2:
-                print("[scheduled_events] nem soltar a marca deu: " + repr(e2))
+                print("[scheduled_events] nem soltar a marca deu: " + repr(e2), file=sys.stderr)
             return
         try:
             emoji = "⏰" if aviso == 30 else "🚨"
@@ -951,7 +952,7 @@ class ScheduledEventsCog(commands.Cog):
             print("[scheduled_events] DMs enviados: " + str(dm_count) + " players | evento " + str(event["id"]))
 
         except Exception as e:
-            print("[scheduled_events] Erro notify_dm: " + str(e))
+            print("[scheduled_events] Erro notify_dm: " + str(e), file=sys.stderr)
 
     async def cog_load(self):
         # Destrava eventos que ficaram num estado intermediário porque o bot caiu
@@ -973,7 +974,7 @@ class ScheduledEventsCog(commands.Cog):
                       + " evento(s) destravado(s) de posting/reopening")
         except Exception as e:
             # nunca derrubar o carregamento do cog por isso
-            print("[scheduled_events] erro ao destravar eventos: " + repr(e))
+            print("[scheduled_events] erro ao destravar eventos: " + repr(e), file=sys.stderr)
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -981,7 +982,7 @@ class ScheduledEventsCog(commands.Cog):
             events = await database.run_db(database.get_active_scheduled_events)
             print("[scheduled_events] " + str(len(events)) + " evento(s) ativo(s)")
         except Exception as e:
-            print("[scheduled_events] erro ao contar eventos ativos: " + repr(e))
+            print("[scheduled_events] erro ao contar eventos ativos: " + repr(e), file=sys.stderr)
         # Uma vez por processo (o on_ready repete a cada reconexao).
         if not self._paineis_conferidos:
             self._paineis_conferidos = True
@@ -1001,7 +1002,7 @@ class ScheduledEventsCog(commands.Cog):
         try:
             events = await database.run_db(database.get_active_scheduled_events)
         except Exception as e:
-            print("[scheduled_events] conferencia de paineis: " + repr(e))
+            print("[scheduled_events] conferencia de paineis: " + repr(e), file=sys.stderr)
             return
         n = 0
         for ev in events or []:

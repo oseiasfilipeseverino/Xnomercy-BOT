@@ -20,6 +20,7 @@ import datetime
 import gzip
 import io
 import json
+import sys
 
 import discord
 from discord import app_commands
@@ -192,7 +193,7 @@ class BackupCog(commands.Cog):
         try:
             await self.fazer_backup(guild)
         except Exception as e:
-            print(f'[backup] erro: {e!r}')
+            print(f'[backup] erro: {e!r}', file=sys.stderr)
             await alertar_financeiro(guild, 'Cópia diária do banco falhou', repr(e)[:500])
 
     @backup_diario.before_loop
@@ -209,7 +210,7 @@ class BackupCog(commands.Cog):
         try:
             ok, texto = await self.fazer_backup(interaction.guild)
         except Exception as e:
-            print(f'[backup] erro no /backup_agora: {e!r}')
+            print(f'[backup] erro no /backup_agora: {e!r}', file=sys.stderr)
             ok, texto = False, f'Falhou: {e!r}'[:300]
         await interaction.followup.send(('✅ ' if ok else '⚠️ ') + texto, ephemeral=True)
 

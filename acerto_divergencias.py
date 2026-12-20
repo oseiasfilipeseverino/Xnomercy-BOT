@@ -87,7 +87,7 @@ def conectar():
             host=u.hostname, port=u.port or 5432,
             database=(u.path or '/').lstrip('/'), ssl_context=True)
     except Exception as e:
-        print(f'nao consegui conectar: {e}')
+        print(f'nao consegui conectar: {e}', file=sys.stderr)
         sys.exit(1)
 
 
@@ -256,7 +256,7 @@ def main():
         conn.commit()
     except Exception as e:
         conn.rollback()
-        print(f'\nFALHOU — nada foi gravado: {e}')
+        print(f'\nFALHOU — nada foi gravado: {e}', file=sys.stderr)
         sys.exit(1)
 
     print(f'\n{feitos} lancamento(s) de acerto gravado(s).')

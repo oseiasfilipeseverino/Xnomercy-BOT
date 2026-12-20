@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import os
 import requests
+import sys
 import pg8000.dbapi
 from urllib.parse import urlparse
 
@@ -27,7 +28,7 @@ def _get_conn():
     try:
         conn._usock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     except Exception as e:
-        print(f'[price_updater] TCP_NODELAY: {e!r}')
+        print(f'[price_updater] TCP_NODELAY: {e!r}', file=sys.stderr)
     return conn
 
 
@@ -125,7 +126,7 @@ def _init_table():
         conn.commit()
         print('[price_updater] Tabela prices_cache pronta.')
     except Exception as e:
-        print(f'[price_updater] Erro ao criar tabela: {e}')
+        print(f'[price_updater] Erro ao criar tabela: {e}', file=sys.stderr)
     finally:
         try: conn.close()
         except Exception: pass
@@ -207,7 +208,7 @@ def _save_prices(prices_data, conn=None, contagem=None):
         conn.commit()
         return len(rows)
     except Exception as e:
-        print(f'[price_updater] Erro ao salvar: {e}')
+        print(f'[price_updater] Erro ao salvar: {e}', file=sys.stderr)
         try:
             conn.rollback()
         except Exception:
@@ -414,7 +415,7 @@ def _get_active_alerts():
             c.execute('SELECT id, discord_id, item_id, quality, city, direction, target_price FROM price_alerts WHERE active = TRUE')
             return c.fetchall()
     except Exception as e:
-        print(f'[price_updater] buscar alertas: {e}')
+        print(f'[price_updater] buscar alertas: {e}', file=sys.stderr)
         return []
 
 
@@ -428,7 +429,7 @@ def _get_matching_prices(item_id, quality, city):
                 c.execute('SELECT city, sell_min FROM prices_cache WHERE item_id=%s AND quality=%s AND sell_min > 0', (item_id, quality))
             return c.fetchall()
     except Exception as e:
-        print(f'[price_updater] checar preço do alerta: {e}')
+        print(f'[price_updater] checar preço do alerta: {e}', file=sys.stderr)
         return []
 
 
@@ -440,7 +441,7 @@ def _get_item_name(item_id):
             row = c.fetchone()
             return row[0] if row and row[0] else item_id
     except Exception as e:
-        print(f'[nome_pt] {e!r}')
+        print(f'[nome_pt] {e!r}', file=sys.stderr)
         return item_id
 
 
@@ -451,7 +452,7 @@ def _mark_alert_triggered(alert_id):
             c.execute("UPDATE price_alerts SET active=FALSE, triggered_at=NOW() WHERE id=%s", (alert_id,))
             conn.commit()
     except Exception as e:
-        print(f'[price_updater] marcar alerta disparado: {e}')
+        print(f'[price_updater] marcar alerta disparado: {e}', file=sys.stderr)
 
 
 async def _check_price_alerts(bot):
@@ -493,7 +494,7 @@ async def _check_price_alerts(bot):
                     f'\nEsse alerta foi desativado — cadastre de novo com `/alerta_preco` se quiser continuar acompanhando.'
                 )
         except Exception as e:
-            print(f'[price_updater] DM de alerta falhou pra {discord_id}: {e}')
+            print(f'[price_updater] DM de alerta falhou pra {discord_id}: {e}', file=sys.stderr)
         await loop.run_in_executor(None, lambda a=alert_id: _mark_alert_triggered(a))
         fired += 1
     if fired:
@@ -516,7 +517,7 @@ def _get_demand_items(limit=200):
         known = set(ALL_ITEMS)
         return [r[0] for r in rows if r[0] not in known]
     except Exception as e:
-        print(f'[price_updater] fila de demanda: {e}')
+        print(f'[price_updater] fila de demanda: {e}', file=sys.stderr)
         return []
 
 # ── Funções principais ─────────────────────────────────────────────────────────
@@ -575,7 +576,7 @@ async def update_prices_once(bot=None):
                         print(f'[price_updater] HTTP {resp.status_code} no chunk {i//CHUNK_SIZE+1}')
                 except Exception as e:
                     errors += 1
-                    print(f'[price_updater] Erro no chunk {i//CHUNK_SIZE+1}: {e}')
+                    print(f'[price_updater] Erro no chunk {i//CHUNK_SIZE+1}: {e}', file=sys.stderr)
                 break
 
             # Controla velocidade: ~150 req/min (limite oficial: 180/min)
@@ -595,7 +596,7 @@ async def update_prices_once(bot=None):
     try:
         await _check_price_alerts(bot)
     except Exception as e:
-        print(f'[price_updater] Erro ao checar alertas: {e}')
+        print(f'[price_updater] Erro ao checar alertas: {e}', file=sys.stderr)
 
     return total_rows
 
@@ -622,7 +623,7 @@ async def start_price_updater(bot=None):
     try:
         await update_prices_once(bot)
     except Exception as e:
-        print(f'[price_updater] Erro na primeira execução: {e}')
+        print(f'[price_updater] Erro na primeira execução: {e}', file=sys.stderr)
 
     # Loop de 30 em 30 minutos
     while True:
@@ -633,5 +634,5 @@ async def start_price_updater(bot=None):
             print('[price_updater] Encerrado.')
             break
         except Exception as e:
-            print(f'[price_updater] Erro no loop: {e}')
+            print(f'[price_updater] Erro no loop: {e}', file=sys.stderr)
             await asyncio.sleep(60)  # Espera 1 min e tenta de novo

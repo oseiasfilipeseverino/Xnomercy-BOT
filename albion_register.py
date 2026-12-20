@@ -15,6 +15,7 @@ from discord import app_commands
 import requests
 import asyncio
 import re
+import sys
 import time
 from typing import Optional
 import config
@@ -83,7 +84,7 @@ def _url_membros():
         # em silêncio. Por isso o except registra o motivo em vez de só desviar.
         gid = db.get_config('albion_guild_id')
     except Exception as e:
-        print(f'[diag_albion] nao li o guild_id salvo ({e!r}) — usando o id fixo')
+        print(f'[diag_albion] nao li o guild_id salvo ({e!r}) — usando o id fixo', file=sys.stderr)
         gid = ''
     return f'{ALBION_API}/guilds/{gid or "tBX2nMRQQIeA-acMK5tpUw"}/members'
 
@@ -178,7 +179,7 @@ def _search_player(nick):
                 print(f'[albion_register] timeout ({termo}, tentativa {tentativa}'
                       f'/3)')
             except Exception as e:
-                print(f'[albion_register] erro ({termo}): {e!r}')
+                print(f'[albion_register] erro ({termo}): {e!r}', file=sys.stderr)
                 return [], False       # erro que não é lentidão: repetir não ajuda
             if tentativa < 3:
                 time.sleep(2 * tentativa)      # 2s, 4s
@@ -309,7 +310,7 @@ class AlbionRegister(commands.Cog):
                             nick, origem, str(pedido_por), str(channel_id))
             return True
         except Exception as e:
-            print(f'[albion_register] fila: nao gravei {nick}: {e!r}', flush=True)
+            print(f'[albion_register] fila: nao gravei {nick}: {e!r}', flush=True, file=sys.stderr)
             return False
 
     async def _avisar_fila(self, guild, item, texto):
@@ -385,7 +386,7 @@ class AlbionRegister(commands.Cog):
             try:
                 await self._resolver_item(guild, item, player)
             except Exception as e:
-                print(f'[albion_register] fila: erro em {item["nick"]}: {e!r}', flush=True)
+                print(f'[albion_register] fila: erro em {item["nick"]}: {e!r}', flush=True, file=sys.stderr)
 
     @tasks.loop(minutes=5)
     async def conferir_fila(self):
@@ -393,7 +394,7 @@ class AlbionRegister(commands.Cog):
         try:
             await self._processar_fila()
         except Exception as e:
-            print(f'[albion_register] fila: ciclo falhou: {e!r}', flush=True)
+            print(f'[albion_register] fila: ciclo falhou: {e!r}', flush=True, file=sys.stderr)
 
     @conferir_fila.before_loop
     async def _esperar_bot(self):

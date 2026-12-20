@@ -18,6 +18,7 @@ o que significava que a correção precisaria ser feita em três lugares.
 import cores
 import discord
 import database
+import sys
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -159,7 +160,7 @@ async def enviar_embed(destino, embed, rotulo='', **kwargs):
             print(f'[embed] {rotulo}: enviado{onde}')
         return msg
     except Exception as e:
-        print(f'[embed] {rotulo}: FALHA ao enviar: {e!r}')
+        print(f'[embed] {rotulo}: FALHA ao enviar: {e!r}', file=sys.stderr)
         return None
 
 
@@ -210,7 +211,7 @@ async def alertar_financeiro(guild, titulo: str, detalhe: str):
         embed.set_footer(text='Nenhuma prata foi movimentada — a operação pode ser refeita')
         await ch.send(embed=embed, allowed_mentions=SEM_MENCOES)
     except Exception as e:
-        print(f'[alerta] falha ao avisar no Discord: {e!r}')
+        print(f'[alerta] falha ao avisar no Discord: {e!r}', file=sys.stderr)
 
 
 async def log_channel(guild, message: str):
@@ -225,4 +226,4 @@ async def log_channel(guild, message: str):
         if ch:
             await ch.send(message, allowed_mentions=SEM_MENCOES)
     except Exception as e:
-        print(f'[log_channel] falha ao postar log: {e}')
+        print(f'[log_channel] falha ao postar log: {e}', file=sys.stderr)

@@ -68,8 +68,9 @@ def run_db_contando(falha_no_requeue=False):
 
 
 def saida(coro):
+    """O que foi pro log: saída comum e de erro (o erro capturado vai pela de erro, QUA-01)."""
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         asyncio.get_event_loop().run_until_complete(coro)
     return buf.getvalue()
 

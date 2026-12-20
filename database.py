@@ -864,8 +864,10 @@ def transfer_balance(from_id, from_name, to_id, to_name, amount, note=''):
             return False, None
         novo_saldo = float(row[0])
 
-        c.execute('UPDATE players SET balance=balance+%s, total_earned=total_earned+%s WHERE discord_id=%s',
-                  (amount, amount, to_id))
+        # Só o saldo: transferência não é ganho de quem recebe. Somava no
+        # total_earned, e a mesma prata contava duas vezes no ranking — quem
+        # mandou já tinha ganho (revisão de 12/2026, BUG-D6).
+        c.execute('UPDATE players SET balance=balance+%s WHERE discord_id=%s', (amount, to_id))
 
         desc_out = f'Transferência para {to_name}' + (f' — {note}' if note else '')
         desc_in  = f'Transferência de {from_name}' + (f' — {note}' if note else '')

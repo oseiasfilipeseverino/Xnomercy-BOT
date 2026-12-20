@@ -59,6 +59,9 @@ COMMAND_GROUPS = [
         ('/conferir_amigos', 'Quem está como Amigo mas está na guild no Albion'),
         ('/quem_e', 'Descobre quem é um Discord ID (nome, saldo, histórico)'),
         ('/diag_albion', 'Testa a API do Albion e mostra o que ela responde'),
+        ('/advertencia', 'Dá advertência de CTA e manda DM só para os nicks citados'),
+        ('/advertencias', 'Quantas advertências cada um tem (cada uma vale 30 dias)'),
+        ('/advertencia_remover', 'Tira a advertência mais recente de um nick'),
     ]),
     ('Líder / Vice — Configuração', 'financial', [
         ('/setup', 'Cria e configura toda a estrutura do bot'),

@@ -118,6 +118,7 @@ checar(set(dms) == {'[NM] gandiiii', '[NM] rooftile'}, f'DM so pra quem foi cita
 checar('[NM] Rafaeldarkzz' not in dms, '"Rafa" nao casa com Rafaeldarkzz (palavra inteira)')
 checar('1ª ADVERTÊNCIA' in dms['[NM] gandiiii'][0] and '1 de 3' in dms['[NM] gandiiii'][0], 'DM diz 1a e 1 de 3')
 checar('Nao pingou no mass' in dms['[NM] gandiiii'][0], 'DM leva o motivo')
+checar('30 dias' in dms['[NM] gandiiii'][0], 'DM diz que cada advertencia vale 30 dias (regra de 11/12)')
 checar(len(banco) == 5, 'grava os 5, ate quem nao recebeu')
 checar('DM fechada (1): iMandin' in r, 'resumo aponta DM fechada')
 checar('Não achei no Discord (2): Rafa (1/3), Fantasma (1/3)' in r, 'resumo aponta quem nao achou')
@@ -126,6 +127,8 @@ print('\n-- contagem sobe e avisa no limite')
 rodar(AD.AdvertenciasCog.advertencia, 'GANDIIII', 'x')
 r = rodar(AD.AdvertenciasCog.advertencia, 'gandiiii', 'y')
 checar('3ª ADVERTÊNCIA' in dms['[NM] gandiiii'][-1], 'terceira DM diz 3a (ignora maiuscula)')
+checar('24 horas' in dms['[NM] gandiiii'][-1] and 'HO' in dms['[NM] gandiiii'][-1],
+       'terceira DM da 24 horas pra tirar os itens do HO (regra de 11/12)')
 checar('Chegaram a 3 faltas: gandiiii (3/3)' in r, 'resumo avisa quem chegou a 3')
 
 print('\n-- consultar e remover')

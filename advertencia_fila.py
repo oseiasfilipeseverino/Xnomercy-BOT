@@ -60,7 +60,9 @@ def contagem(c):
     if c.fetchone()[0] is None:
         print('Nenhuma advertência registrada ainda.')
         return
+    # Mesma janela do bot: só os últimos 30 dias contam.
     c.execute('''SELECT MIN(player), COUNT(*) FROM advertencias
+                 WHERE created_at > NOW() - INTERVAL '30 days'
                  GROUP BY LOWER(player) ORDER BY COUNT(*) DESC, MIN(player)''')
     for p, n in c.fetchall():
         print(f'{p}: {n}/3')

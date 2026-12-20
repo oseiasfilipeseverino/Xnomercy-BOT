@@ -2,7 +2,8 @@
 Advertências de CTA (03/12/2026).
 
 Regra da reestruturação: está ON no jogo, tem que participar do CTA; 3 faltas =
-expulsão. A liderança cruzava a lista de online do jogo com os pings do mass e
+expulsão (11/12: na 3ª a DM dá 24h pra tirar os itens do HO; cada advertência
+vale 30 dias). A liderança cruzava a lista de online do jogo com os pings do mass e
 precisava avisar SÓ quem faltou — o broadcast do site só manda pra todos ou por
 cargo. Aqui:
 
@@ -33,11 +34,18 @@ from permissions import is_financial
 
 LIMITE = 3          # 3 faltas = expulsão (regra anunciada em 02/12/2026)
 PAUSA_DM = 1.0      # entre DMs, pra não bater no limite do Discord
+VALIDADE_DIAS = 30  # cada advertência vale 30 dias (anunciado em 11/12/2026);
+                    # o histórico fica no banco, só deixa de contar
 
+# Só contam as advertências dos últimos 30 dias (mesmo número de VALIDADE_DIAS).
 _SQL_TODOS = '''SELECT MIN(player), COUNT(*), MAX(created_at) FROM advertencias
+                WHERE created_at > NOW() - INTERVAL '30 days'
                 GROUP BY LOWER(player) ORDER BY COUNT(*) DESC, MIN(player)'''
 _SQL_UM = '''SELECT MIN(player), COUNT(*), MAX(created_at) FROM advertencias
-             WHERE LOWER(player)=LOWER(%s) GROUP BY LOWER(player)'''
+             WHERE LOWER(player)=LOWER(%s) AND created_at > NOW() - INTERVAL '30 days'
+             GROUP BY LOWER(player)'''
+_SQL_CONTAR = """SELECT COUNT(*) FROM advertencias
+                 WHERE LOWER(player)=LOWER(%s) AND created_at > NOW() - INTERVAL '30 days'"""
 
 
 def separar_nicks(texto):
@@ -65,13 +73,27 @@ def achar_membro(membros, nick):
 
 
 def texto_dm(numero, motivo):
+    if numero >= LIMITE:
+        # Na 3ª falta a pessoa sai: avisa pra tirar os itens do HO antes.
+        linhas = [f'⛔ **{numero}ª ADVERTÊNCIA — XnoMercy**', '']
+        if motivo:
+            linhas.append(f'**Motivo:** {motivo}')
+        linhas += [
+            f'Você chegou a **{numero} de {LIMITE}** faltas no CTA.',
+            '',
+            '📦 **Retire seus itens do HO em até 24 horas.**',
+            'Depois desse prazo você será **expulso da guild**.',
+            '',
+            'Se teve algum motivo, chama a staff no Discord.',
+        ]
+        return '\n'.join(linhas)
     linhas = [f'⚠️ **{numero}ª ADVERTÊNCIA — XnoMercy**', '']
     if motivo:
         linhas.append(f'**Motivo:** {motivo}')
     linhas += [
         '**Regra:** está ON no jogo, tem que participar do CTA. '
         f'{LIMITE} faltas = expulsão.',
-        f'Você está com **{numero} de {LIMITE}**.',
+        f'Você está com **{numero} de {LIMITE}**. Cada advertência vale {VALIDADE_DIAS} dias.',
         '',
         'Se teve algum motivo, chama a staff no Discord. Bora junto no próximo! 💪',
     ]
@@ -94,7 +116,7 @@ def _registrar(player, discord_id, motivo, autor):
         _criar_tabela(c)
         c.execute('INSERT INTO advertencias (player, discord_id, motivo, autor) VALUES (%s,%s,%s,%s)',
                   (player, discord_id, motivo, autor))
-        c.execute('SELECT COUNT(*) FROM advertencias WHERE LOWER(player)=LOWER(%s)', (player,))
+        c.execute(_SQL_CONTAR, (player,))
         total = c.fetchone()[0]
         conn.commit()
         return total
@@ -128,7 +150,7 @@ def _remover_ultima(player):
                        SELECT id FROM advertencias WHERE LOWER(player)=LOWER(%s)
                        ORDER BY created_at DESC, id DESC LIMIT 1) RETURNING id''', (player,))
         apagou = c.fetchone()
-        c.execute('SELECT COUNT(*) FROM advertencias WHERE LOWER(player)=LOWER(%s)', (player,))
+        c.execute(_SQL_CONTAR, (player,))
         resto = c.fetchone()[0]
         conn.commit()
         return resto if apagou else None

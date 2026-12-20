@@ -142,7 +142,7 @@ COLORS = {
     'green':   cores.VERDE,
     'red':     cores.VERMELHO,
     'blue':    cores.OURO,
-    'orange':  cores.AMBAR,
+    'orange':  cores.OURO,
     'purple':  cores.OURO,
     'default': cores.OURO,
 }

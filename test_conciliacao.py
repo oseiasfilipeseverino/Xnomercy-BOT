@@ -129,6 +129,9 @@ if _avisos:
     d = _avisos[0].description
     checar('Fulano' in d, 'o aviso nomeia a conta nova')
     checar('Gayzaoviadao' not in d, 'o aviso NAO repete as historicas')
+    import cores
+    checar(_avisos[0].color == cores.OURO,
+           f'o aviso sai no ouro do kit; o ambar saiu do bot (ID-1) ({_avisos[0].color})')
 
 # ── 4. Divergencia conhecida que MUDA de valor ────────────────────────────────
 secao('uma divergencia conhecida piora')

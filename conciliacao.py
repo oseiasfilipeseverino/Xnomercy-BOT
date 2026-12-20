@@ -154,7 +154,7 @@ class ConciliacaoCog(commands.Cog):
                     'sem registrar no extrato — o dinheiro pode estar certo, '
                     'mas não há como auditar de onde veio.\n\n'
                     + '\n\n'.join(linhas)),
-                color=cores.AMBAR,
+                color=cores.OURO,
                 timestamp=datetime.datetime.now(datetime.timezone.utc))
             if len(novos) > 15:
                 embed.set_footer(text=f'e mais {len(novos) - 15} conta(s)')

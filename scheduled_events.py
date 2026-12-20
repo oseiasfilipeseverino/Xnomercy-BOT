@@ -219,7 +219,7 @@ class ScheduledEventsCog(commands.Cog):
         embed = discord.Embed(
             title='📋 Conferencia — ' + str(event.get('title', 'Evento')),
             description='**' + str(len(fechados)) + '/' + str(len(slots)) + '** slots fechados',
-            color=cores.VERDE if not vazios else cores.AMBAR,
+            color=cores.VERDE if not vazios else cores.OURO,
         )
 
         # Usa o add_lista compartilhado (discord_utils): a versao local que ficava

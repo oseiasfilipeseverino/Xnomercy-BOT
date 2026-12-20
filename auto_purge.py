@@ -590,7 +590,7 @@ class AutoPurgeCog(commands.Cog):
             embed = discord.Embed(
                 title='Auto-Purge — Cargos atualizados',
                 description=f'**{len(changed)}** membro(s) sairam da guild no Albion Online.\n**Membro** removido, **Amigo** adicionado, nick **[NM] → [AMG]**.',
-                color=cores.AMBAR
+                color=cores.OURO
             )
 
             for item in changed[:15]:

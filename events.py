@@ -955,7 +955,7 @@ class EventsCog(commands.Cog):
         embed = discord.Embed(
             title=f'⏳ Aprovação Pendente — Evento #{event["id"]:04d}',
             description=f'**{event["title"]}** | Puxador: {interaction.user.display_name}',
-            color=cores.AMBAR
+            color=cores.OURO
         )
         embed.add_field(name='📦 Valor Total',   value=f'{fmt(valor_total)} prata',           inline=True)
         embed.add_field(name='🏛️ Taxa Guild',    value=f'-{fmt(guild_cut)} ({guild_tax}%)',   inline=True)

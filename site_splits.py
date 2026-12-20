@@ -58,7 +58,7 @@ def _build_embed(split, title_prefix='⏳ Split Pendente (via site)'):
     embed = discord.Embed(
         title=cortar(f'{title_prefix} — {split.get("event_title", "Evento")}', LIM_TITULO),
         description=cortar(f'Enviado por: **{split["submitted_by"]}**', LIM_DESCRICAO),
-        color=cores.AMBAR,
+        color=cores.OURO,
     )
     embed.add_field(name='📦 Loot Total', value=f'{_fmt(split["total_loot"])} prata', inline=True)
     embed.add_field(name='🔧 Reparo', value=f'{_fmt(split["repair_cost"])} prata', inline=True)
@@ -345,7 +345,7 @@ class SiteSplitsCog(commands.Cog):
                                     f'{split.get("num_players", "?")} participante(s)\n\n'
                                     f'_Lista completa em /gestao/splits no site._',
                                     LIM_DESCRICAO),
-                                color=cores.AMBAR)
+                                color=cores.OURO)
                             embed.set_footer(
                                 text='Split criado pelo site — clique abaixo pra aprovar ou recusar')
 

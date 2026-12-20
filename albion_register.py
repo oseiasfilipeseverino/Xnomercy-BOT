@@ -351,7 +351,7 @@ class AlbionRegister(commands.Cog):
                     title='⚠️ /albion_register recusado (fila)',
                     description=f'{membro.mention} tentou registrar **{nome}**, '
                                 f'que já é usado por {dono.mention}.',
-                    color=cores.AMBAR))
+                    color=cores.OURO))
                 return
 
         ok, err = await _apply_member(membro, guild, nome, 'Registro da fila: ' + nome)
@@ -470,7 +470,7 @@ class AlbionRegister(commands.Cog):
                 title='⚠️ /albion_register recusado',
                 description=(f'{interaction.user.mention} tentou registrar **{player_name}**, '
                              f'que já é usado por {dono.mention}.'),
-                color=cores.AMBAR))
+                color=cores.OURO))
             return
 
         ok, err = await _apply_member(

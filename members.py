@@ -189,7 +189,7 @@ class MembersCog(commands.Cog):
 
         embed = discord.Embed(
             title='⚠️ Membro Saiu com Saldo Positivo',
-            color=cores.AMBAR
+            color=cores.OURO
         )
         embed.add_field(name='Membro',     value=f'{member.display_name} (@{member.name})', inline=True)
         embed.add_field(name='💰 Saldo',   value=f'{fmt(balance)} prata',                   inline=True)

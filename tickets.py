@@ -20,7 +20,7 @@ from view_utils import LoggedView
 
 TICKET_TYPES = {
     'recrutamento': {'emoji': '⚔️', 'label': 'Recrutamento',   'color': cores.OURO,   'btn_style': discord.ButtonStyle.primary},
-    'suporte':      {'emoji': '🆘', 'label': 'Suporte',         'color': cores.AMBAR, 'btn_style': discord.ButtonStyle.danger},
+    'suporte':      {'emoji': '🆘', 'label': 'Suporte',         'color': cores.OURO, 'btn_style': discord.ButtonStyle.danger},
     'saque':        {'emoji': '💰', 'label': 'Solicitar Saque', 'color': cores.OURO,   'btn_style': discord.ButtonStyle.success},
     # Regear tem painel próprio e não entra no painel "Todos" (ver regear.py).
     'regear':       {'emoji': '🛡️', 'label': 'Pedir Regear',   'color': cores.OURO,   'btn_style': discord.ButtonStyle.primary},

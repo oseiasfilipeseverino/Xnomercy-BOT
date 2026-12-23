@@ -376,6 +376,14 @@ def init_db():
             origem TEXT NOT NULL, pedido_por TEXT NOT NULL, channel_id TEXT NOT NULL,
             created_at TIMESTAMP NOT NULL DEFAULT NOW())''')
 
+        # Imagem da composição de cada evento (23/12/2026). Quem grava é o site;
+        # o bot só lê. Criada aqui também para o bot não depender da ordem em
+        # que os dois sobem (mesma definição do db.py do site).
+        c.execute('''CREATE TABLE IF NOT EXISTS evento_imagem (
+            event_id    INTEGER PRIMARY KEY,
+            imagem_id   INTEGER NOT NULL
+        )''')
+
         for key, value in [
             ('guild_tax','10'),('vendor_tax','5'),('repair_tax','3'),('setup_done','0'),
             ('channel_criar_evento',''),('channel_participar',''),('channel_financeiro',''),

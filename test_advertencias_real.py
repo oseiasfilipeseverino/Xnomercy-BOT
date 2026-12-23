@@ -2,7 +2,8 @@
 
 Sem DATABASE_URL, pula. test_advertencias.py cobre os comandos com banco de mentira;
 este confere no SQL que a falta com mais de 30 dias deixa de contar (regra anunciada
-em 11/12/2026) em registrar, listar, remover e na contagem da fila do Claude.
+em 11/12/2026) em registrar, listar, remover e na contagem da fila do Claude. E que o
+pedido da fila interrompido por um reinício é retomado sem repetir falta.
 Uso:  python testes_banco.py test_advertencias_real.py
 """
 import contextlib
@@ -30,7 +31,7 @@ def checar(cond, label):
     print(f'  {"ok  " if cond else "FALHA"}  {label}')
 
 
-NICK = 'TesteTrintaDias'
+NICK, OUTRO = 'TesteTrintaDias', 'TesteDigitado'
 
 
 def sql(comando, args=()):
@@ -40,6 +41,16 @@ def sql(comando, args=()):
         AD._criar_tabela(c)
         c.execute(comando, args)
         conn.commit()
+    finally:
+        db.release(conn)
+
+
+def um_valor(consulta):
+    conn = db.get_connection()
+    try:
+        c = conn.cursor()
+        c.execute(consulta)
+        return c.fetchone()[0]
     finally:
         db.release(conn)
 
@@ -69,8 +80,76 @@ try:
 
     resto = AD._remover_ultima(NICK)
     checar(resto == 1, f'remover a ultima deixa 1 valendo ({resto})')
+
+    # A liderança diz de quem é a falta (nick sem vínculo no registro).
+    AD._registrar(OUTRO, '', 'nova', 'teste')
+    total = AD._passar_para(OUTRO.upper(), NICK, '55')
+    checar(total == 2, f'a falta passa para a contagem da pessoa apontada ({total}, esperado 2)')
+    checar(AD._listar(OUTRO) == (), f'e sai do nick digitado ({AD._listar(OUTRO)})')
+    checar(AD._passar_para(OUTRO, NICK, '55') is None, 'falta que ja foi passada ou removida: nada a passar')
+    checar(AD._passar_para(NICK, 'Mais Um', '56') == 1 and AD._listar(NICK)[0][1] == 1,
+           'so mexe em falta sem dono: a que ja e de alguem fica')
+
+    print('\n-- a vencida é histórico: não se remove nem muda de dono (BUG-E5)')
+    sql('DELETE FROM advertencias')
+    sql("INSERT INTO advertencias (player, created_at) VALUES (%s, NOW() - INTERVAL '31 days')", (NICK,))
+    resto = AD._remover_ultima(NICK)
+    checar(resto is None and um_valor('SELECT count(*) FROM advertencias') == 1,
+           f'só tem vencida: avisa que não tem, e o histórico fica ({resto})')
+    checar(AD._passar_para(NICK, OUTRO, '55') is None, 'e "Quem é?" não ressuscita falta vencida')
+
+    print('\n-- a data sai no horário de Brasília')
+    # 01:30 de amanhã em UTC ainda é 22:30 de hoje em Brasília.
+    sql('DELETE FROM advertencias')
+    sql("INSERT INTO advertencias (player, created_at) VALUES (%s, date_trunc('day', NOW() AT TIME ZONE 'UTC') "
+        "- INTERVAL '3 days' + INTERVAL '1 hour 30 minutes')", (NICK,))
+    esperado = um_valor("SELECT to_char((NOW() AT TIME ZONE 'UTC')::date - 4, 'DD/MM')")
+    um, todos = AD._listar(NICK), AD._listar()
+    checar(f'{um[0][2]:%d/%m}' == esperado and f'{todos[0][2]:%d/%m}' == esperado,
+           f'falta das 22h30 mostra o dia certo ({um[0][2]:%d/%m}, esperado {esperado})')
+
+    conn = db.get_connection()
+    AD._criar_fila(conn.cursor())
+    conn.commit()
+    db.release(conn)
+    sql('DELETE FROM advertencia_fila')
+    pedido = "INSERT INTO advertencia_fila (nicks, motivo, autor, status, created_at, done_at) VALUES "
+    sql(pedido + "('Ana', 'CTA', 'Lider', 'feito', '2026-12-11 01:30', NULL)")
+    conn = db.get_connection()
+    try:
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            advertencia_fila.ver(conn.cursor(), 1)
+    finally:
+        db.release(conn)
+    checar('10/12 22:30' in saida.getvalue(), f'e na lista de pedidos do Claude também ({saida.getvalue().strip()!r})')
+
+    print('\n-- pedido que ficou em "enviando" num reinício (BUG-E6)')
+    sql('DELETE FROM advertencias')
+    sql('DELETE FROM advertencia_fila')
+    sql(pedido + "('Ana, Bia, Caio', 'CTA de ontem', 'Lider', 'pendente', NOW() - INTERVAL '2 hours', NULL)")
+    p = AD._tirar_da_fila()
+    checar(p is not None and p[1:] == ('Ana, Bia, Caio', 'CTA de ontem', 'Lider', []), f'pedido novo sai da fila ({p})')
+    checar(AD._tirar_da_fila() is None, 'e não sai de novo: no deploy o bot antigo ainda pode estar enviando')
+    AD._registrar('Ana', '1', 'CTA de ontem', 'Lider')
+    AD._registrar('bia', '2', 'CTA de ontem', 'Lider')
+    AD._registrar('Caio', '3', 'outro motivo', 'Lider')
+    AD._registrar('Davi', '4', 'CTA de ontem', 'Lider')         # de outro pedido com o mesmo motivo
+    sql("UPDATE advertencia_fila SET done_at = NOW() - INTERVAL '11 minutes'")
+    p = AD._tirar_da_fila()
+    checar(p is not None and p[4] == ['Ana', 'bia'],
+           f'parado há mais de 10 min: volta, dizendo quem já foi gravado nele ({p})')
+    checar(AD._tirar_da_fila() is None, 'e só uma vez')
+    AD._fechar_pedido(p[0], 'feito')
+    checar(AD._tirar_da_fila() is None and um_valor("SELECT status FROM advertencia_fila") == 'feito', 'fechado, não volta')
+    sql('DELETE FROM advertencia_fila')
+    sql(pedido + "('Ana', 'x', 'Lider', 'enviando', NOW() - INTERVAL '20 minutes', NULL)")
+    checar((AD._tirar_da_fila() or [0, 0])[1] == 'Ana', 'pedido preso de antes desta correção também volta')
+    sql('DELETE FROM advertencia_fila')
+    sql(pedido + "('Ana', 'x', 'Lider', 'enviando', NOW() - INTERVAL '25 hours', NULL)")
+    checar(AD._tirar_da_fila() is None, 'preso há mais de 1 dia: não manda DM atrasada')
 finally:
-    sql('DELETE FROM advertencias WHERE LOWER(player)=LOWER(%s)', (NICK,))
+    sql('DELETE FROM advertencias WHERE LOWER(player) IN (LOWER(%s), LOWER(%s), %s)', (NICK, OUTRO, 'mais um'))
 
 if falhas:
     print(f'\nFALHOU: {len(falhas)}')

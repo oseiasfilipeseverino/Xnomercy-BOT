@@ -70,7 +70,12 @@ for nome in ALVOS:
             # add_transaction avulso do /pagar_saldo sumiu — e este teste parou
             # de enxergar a movimentacao de prata ali. Ele falhou, corretamente:
             # o detector perdeu o alvo, nao o codigo perdeu a correcao.
-            if any(f in alvo for f in ('update_player_balance', 'add_transaction',
+            #
+            # De novo em 22/12: no /transferir_saldo a prata so sai no clique, e o
+            # motivo precisa chegar cortado na ConfirmarTransferencia. Que ele chega
+            # cortado no banco e no embed quem prova e o test_transferir_privado.py.
+            if any(f in alvo for f in ('ConfirmarTransferencia',
+                                       'update_player_balance', 'add_transaction',
                                        'transfer_balance', 'remove_player_balance',
                                        'debit_player_balance', 'zero_player_balance',
                                        'zerar_saldo_db', 'pay_player')):

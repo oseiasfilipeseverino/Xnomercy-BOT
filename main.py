@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 import database
 import permissions
 import config
+from discord_utils import sem_derrubar
 from price_updater import start_price_updater   # ← LINHA ADICIONADA
 
 load_dotenv()
@@ -34,6 +35,16 @@ bot = commands.Bot(command_prefix='!', intents=intents,
                    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False,
                                                             users=True, replied_user=True))
 
+
+@bot.event
+async def on_command_error(ctx, error):
+    # O bot só usa comandos de barra; o "!" fica ligado, e "!play" e outros
+    # comandos dos bots de música caíam aqui como erro no log (revisão de
+    # 12/2026, OPS-06). Comando que não existe é ignorado; o resto segue o padrão.
+    if isinstance(error, commands.CommandNotFound):
+        return
+    await commands.Bot.on_command_error(bot, ctx, error)
+
 # Kill Feed (killfeed.py) DESLIGADO em 18/10/2026 a pedido do Oseias. O codigo, o canal
 # e o estado (config 'killfeed_estado') ficam; pra religar, e' so voltar 'killfeed' pra lista.
 COGS = ['tickets', 'regear', 'events', 'bank', 'members', 'welcome', 'setup', 'scheduled_events', 'energy_notifications', 'weekly_report', 'auto_purge', 'market', 'help_cmd', 'albion_register', 'site_splits', 'conciliacao', 'backup', 'vigia', 'advertencias']
@@ -47,22 +58,14 @@ async def on_message(message):
 # (loop de 30min duplicado, dobrando as chamadas à API do Albion e ao banco).
 _price_updater_started = False
 _vigia_iniciado = False
+# As tabelas e o registro dos comandos também eram refeitos a cada reconexão (PERF-06,
+# revisão de 12/2026). Aqui fica o que já deu certo neste processo; o que falhou sai da
+# lista e ganha outra chance na próxima reconexão.
+_feito = set()
 
-@bot.event
-async def on_ready():
-    global _price_updater_started
-    # Banco fora no boot não pode derrubar o resto do on_ready (sync dos
-    # comandos, price_updater, vigia) até a próxima reconexão (B-27). As
-    # tabelas já existem; o init_db roda de novo no próximo on_ready.
-    try:
-        await database.run_db(database.init_db)
-    except Exception as e:
-        print(f'⚠️  init_db falhou no boot (segue sem ele): {e!r}', file=sys.stderr)
-    print('✅  XnoMercy Bot online como ' + str(bot.user))
-    # Carrega as permissoes pra memoria ANTES de o pessoal comecar a usar
-    # comandos — senao a primeira checagem de cada uma ainda paga a consulta
-    # sincrona, justo no momento de maior movimento (logo depois do boot).
-    await permissions.aquecer()
+
+async def _registrar_comandos() -> bool:
+    """Registra os comandos de barra no Discord. True se deu tudo certo."""
     try:
         # Sincroniza comandos administrativos SÓ no servidor autorizado (config.GUILD_ID) —
         # sem isso, o bot sincronizava (e liberava) comandos admin em QUALQUER servidor
@@ -99,10 +102,36 @@ async def on_ready():
                 bot.tree.add_command(c)
             print('✅  ' + str(len(dm_synced)) + ' comando(s) global(is)/DM: ' +
                   ', '.join(c.name for c in dm_synced))
+            return bool(home_guild)
         except Exception as e:
             print('❌  Erro ao sincronizar comandos globais (DM): ' + str(e), file=sys.stderr)
     except Exception as e:
         print('❌  Erro ao sincronizar: ' + str(e), file=sys.stderr)
+    return False
+
+
+@bot.event
+async def on_ready():
+    global _price_updater_started
+    # Banco fora no boot não pode derrubar o resto do on_ready (sync dos
+    # comandos, price_updater, vigia) até a próxima reconexão (B-27). As
+    # tabelas já existem; o init_db roda de novo no próximo on_ready.
+    if 'tabelas' not in _feito:
+        _feito.add('tabelas')
+        try:
+            await database.run_db(database.init_db)
+        except Exception as e:
+            _feito.discard('tabelas')
+            print(f'⚠️  init_db falhou no boot (segue sem ele): {e!r}', file=sys.stderr)
+    print('✅  XnoMercy Bot online como ' + str(bot.user))
+    # Carrega as permissoes pra memoria ANTES de o pessoal comecar a usar
+    # comandos — senao a primeira checagem de cada uma ainda paga a consulta
+    # sincrona, justo no momento de maior movimento (logo depois do boot).
+    await permissions.aquecer()
+    if 'comandos' not in _feito:
+        _feito.add('comandos')      # antes de começar: outra reconexão no meio não registra em dobro
+        if not await _registrar_comandos():
+            _feito.discard('comandos')
 
     if not _price_updater_started:
         _price_updater_started = True
@@ -200,7 +229,7 @@ async def _api_do_discord_responde() -> bool:
         await bot.application_info()
         return True
     except Exception:
-        return False
+        return False   # é a resposta: quem chama escreve no log que a API caiu
 
 
 async def _avisar_discord_voltou(minutos: float):
@@ -235,15 +264,15 @@ async def on_app_command_error(interaction: discord.Interaction, error: Exceptio
     # Mensagem genérica pro usuário — o erro completo (que pode conter detalhe
     # interno tipo string de conexão dentro de uma exception encadeada) só vai
     # pro log do servidor, nunca pro Discord.
-    msg = '❌ Erro inesperado ao executar o comando. A liderança já foi notificada nos logs.'
-    try:
+    # "Tente de novo" sozinho não serve: pode ser um /pagar_saldo que já gravou.
+    msg = ('❌ Algo deu errado no meio do comando. Confira se ele já fez o que você pediu antes de tentar '
+           'de novo; se continuar, avise quem cuida do bot.')
+    with sem_derrubar('erro de comando: resposta'):
         if not interaction.response.is_done():
             await interaction.response.send_message(msg, ephemeral=True)
         else:
             await interaction.followup.send(msg, ephemeral=True)
-    except Exception:
-        pass
-    print('[ERRO] Comando: ' + str(interaction.command) + ' | Erro: ' + str(error))
+    print('[ERRO] Comando: ' + str(interaction.command) + ' | Erro: ' + repr(error), file=sys.stderr)
 
 def desligar_no_sigterm(loop, cliente):
     """Fecha a conexao com o Discord assim que o Railway mandar desligar.
@@ -277,7 +306,7 @@ async def main():
                 print('❌  Erro em ' + cog + ': ' + str(e), file=sys.stderr)
         # bot.start() (diferente do bot.run) NÃO liga o log do discord.py, e a
         # biblioteca põe um NullHandler: todo erro dentro de on_message sumia em
-        # silêncio. Foi assim que a inscrição do Golldden falhava sem deixar rastro
+        # silêncio. Foi assim que a inscrição de um player falhava sem deixar rastro
         # (19/10/2026). WARNING pra cima: erros aparecem, o falatório do gateway não.
         discord.utils.setup_logging(level=logging.WARNING)
         await bot.start(os.getenv('TOKEN'))

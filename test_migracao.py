@@ -10,6 +10,7 @@ checar se a coluna existe: um ALTER que nao faz nada ainda tranca a tabela.
 
 Uso:  python test_migracao.py
 """
+import io
 import pathlib
 import sys
 
@@ -55,9 +56,9 @@ class ConexaoFalsa:
         pass
 
 
-def rodar_init(colunas):
+def rodar_init(colunas, conn=None):
     import database
-    conn = ConexaoFalsa(colunas)
+    conn = conn or ConexaoFalsa(colunas)
     orig_get, orig_rel = database.get_connection, database.release
     database.get_connection = lambda: conn
     database.release = lambda c: None
@@ -71,6 +72,7 @@ def rodar_init(colunas):
 MIGRADAS = {
     ('pending_splits', 'discord_message_id'),
     ('scheduled_events', 'link_url'),
+    ('events', 'recusas'),
 }
 
 print('\n-- banco ja migrado (todo boot e toda reconexao) --')
@@ -92,6 +94,48 @@ checar(len(alters_novo) == len(MIGRADAS),
 print('\n-- afericao do detector --')
 checar(len(alters_novo) > len(alters),
        'o teste distingue os dois estados (senao nao esta medindo nada)')
+
+print('\n-- a conexao cai ao criar o indice dos tickets --')
+
+
+class ConexaoQueCai(ConexaoFalsa):
+    """Perde a rede no comando com `onde`; dali em diante recusa tudo, como a _Conexao."""
+
+    def __init__(self, onde, erro, morre):
+        super().__init__(MIGRADAS)
+        self._morta = False
+        anotar = self.cursor_obj.execute
+
+        def execute(sql, params=None):
+            if self._morta:
+                raise RuntimeError('esta conexao nao serve mais')
+            if onde in sql:
+                self._morta = morre
+                raise erro
+            anotar(sql, params)
+        self.cursor_obj.execute = execute
+
+
+def init_com_erro(erro, morre):
+    """(o que o init_db levantou ou None, o que ele escreveu no log)"""
+    velho, sys.stderr = sys.stderr, io.StringIO()
+    try:
+        rodar_init(None, ConexaoQueCai('tickets_um_aberto_v2', erro, morre))
+        subiu = None
+    except Exception as e:
+        subiu = e
+    finally:
+        log, sys.stderr = sys.stderr.getvalue(), velho
+    return subiu, log
+
+
+queda = OSError('a rede caiu')
+subiu, log = init_com_erro(queda, morre=True)
+checar(subiu is queda, f'para ali e levanta a queda, para o on_ready avisar ({subiu!r})')
+checar('duplicados' not in log, 'e o log nao culpa ticket duplicado, que nao tem nada com isso')
+subiu, log = init_com_erro(RuntimeError({'C': '23505', 'M': 'duplicado'}), morre=False)
+checar(subiu is None and 'duplicados' in log,
+       f'ticket duplicado de verdade: avisa no log e o bot sobe ({subiu!r})')
 
 print('\n-- SCHED_KEYS x colunas adicionadas por ALTER --')
 import database as _d

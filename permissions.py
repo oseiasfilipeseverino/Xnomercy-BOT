@@ -14,6 +14,7 @@ quando muda, `invalidar()` derruba o cache na hora, então não há janela de
 permissão desatualizada por descuido.
 """
 
+import asyncio
 import sys
 import time
 
@@ -22,6 +23,8 @@ import database
 
 # permissão -> (lista de cargos, momento em que foi lida)
 _cache: dict[str, tuple[list, float]] = {}
+# Releituras em andamento: o asyncio só guarda referência fraca da tarefa.
+_relendo: set = set()
 
 # Teto de segurança pro caso de a tabela ser alterada por fora (pelo site ou
 # direto no banco) sem passar por invalidar(). Cinco minutos é curto o bastante
@@ -31,6 +34,11 @@ _TTL = 300
 
 PERMISSOES = ('financial', 'events', 'recruit_tickets', 'support_tickets',
               'saque_tickets', 'members', 'all', 'regear')
+
+# Recusa de quem não tem o cargo: diz quem pode e a quem pedir (UX-9, revisão de 12/2026).
+SO_LIDERANCA = '❌ Só Líder ou Vice Líder pode fazer isso. Peça para alguém da liderança.'
+SO_STAFF     = '❌ Só a **Staff** (ou cargo acima) pode fazer isso. Peça para alguém da staff.'
+SO_PUXADOR   = '❌ Só **Puxador de Conteúdo** ou a **Staff** (ou cargo acima) pode fazer isso. Peça para um deles.'
 
 
 def invalidar():
@@ -64,8 +72,25 @@ async def aquecer():
           + (f' ({falhas} nao lida(s) — serao tentadas sob demanda)' if falhas else ''))
 
 
+async def _reler(permission: str, marca: tuple):
+    """Relê uma permissão numa thread de banco, sem segurar o bot."""
+    try:
+        cargos = await database.run_db(database.get_permission_roles, permission)
+    except Exception as e:
+        print(f'[permissions] {permission}: {e!r}', file=sys.stderr)
+        cargos = None
+    # Se o cache mudou durante a leitura, a liderança acabou de mexer na permissão,
+    # e o que veio pode ser a lista de antes: descarta.
+    if cargos is not None and _cache.get(permission) is marca:
+        _cache[permission] = (cargos, time.time())
+
+
 def _cargos(permission: str) -> list:
     """Cargos da permissão, do cache ou do banco.
+
+    Vencido, responde com o que tem e relê em segundo plano. A leitura era feita
+    aqui, no laço do bot: com o banco lento, cada clique parava o bot inteiro por
+    até 15s (PERF-03, revisão de 12/2026).
 
     Banco indisponível usa o último valor conhecido em vez de negar acesso a
     todo mundo. Negar seria "seguro" no papel e péssimo na prática — trancaria a
@@ -83,16 +108,26 @@ def _cargos(permission: str) -> list:
     depois de o banco já ter voltado.
     """
     v = _cache.get(permission)
-    if v is not None and (time.time() - v[1]) < _TTL:
-        return v[0]
+    if v is not None:
+        if (time.time() - v[1]) < _TTL:
+            return v[0]
+        # O horário novo entra já: os próximos cliques não pedem outra leitura, e se
+        # esta falhar o valor antigo vale por mais um TTL.
+        marca = _cache[permission] = (v[0], time.time())
+        try:
+            tarefa = asyncio.get_running_loop().create_task(_reler(permission, marca))
+        except RuntimeError:
+            pass        # fora do laço do bot (script, teste): lê aqui mesmo, abaixo
+        else:
+            _relendo.add(tarefa)
+            tarefa.add_done_callback(_relendo.discard)
+            return v[0]
     try:
         cargos = database.get_permission_roles(permission)
     except Exception as e:
         print(f'[permissions] {permission}: {e!r}', file=sys.stderr)
         cargos = None
     if cargos is None:
-        # Não deu pra ler: mantém o que estava (sem renovar o relógio, pra
-        # tentar de novo na próxima chamada em vez de esperar o TTL).
         return v[0] if v is not None else []
     _cache[permission] = (cargos, time.time())
     return cargos

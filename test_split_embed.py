@@ -22,26 +22,26 @@ def checar(c, l):
         falhas.append(l)
 
 
-# Os dois splits de producao que revelaram os defeitos
+# Os dois splits que revelaram os defeitos (nomes inventados)
 ACAMPAMENTO = {
     'total_loot': 8_850_000, 'repair_cost': 0, 'num_players': 10,
-    'guild_tax_pct': 5.0, 'vendor_tax_pct': 15.0, 'submitted_by': 'LapreoTheKing',
+    'guild_tax_pct': 5.0, 'vendor_tax_pct': 15.0, 'submitted_by': 'ReiDoGelo',
     'event_title': 'ACAMPAMENTO+ APAGAS',
     'participants_json': json.dumps(
         [{'discord_id': str(i), 'name': f'P{i}', 'pct': 100.0, 'amount': 544615}
          for i in range(9)]
-        + [{'discord_id': '9', 'name': 'Pretinha', 'pct': 400.0, 'amount': 2178461}]),
+        + [{'discord_id': '9', 'name': 'Bia', 'pct': 400.0, 'amount': 2178461}]),
 }
 DG = {
     'total_loot': 2_650_000, 'repair_cost': 0, 'num_players': 5,
-    'guild_tax_pct': 5.0, 'vendor_tax_pct': 15.0, 'submitted_by': 'LapreoTheKing',
+    'guild_tax_pct': 5.0, 'vendor_tax_pct': 15.0, 'submitted_by': 'ReiDoGelo',
     'event_title': 'DG DE GRUPO 8.2',
     'participants_json': json.dumps([
-        {'discord_id': '1', 'name': 'Lapreo', 'pct': 100.0, 'amount': 530000},
-        {'discord_id': '2', 'name': 'Xovonsk', 'pct': 100.0, 'amount': 530000},
-        {'discord_id': '3', 'name': 'Otto', 'pct': 0.0, 'amount': 0},
-        {'discord_id': '4', 'name': 'Hermes', 'pct': 100.0, 'amount': 530000},
-        {'discord_id': '5', 'name': 'Nikolai', 'pct': 100.0, 'amount': 530000},
+        {'discord_id': '1', 'name': 'ReiDoGelo', 'pct': 100.0, 'amount': 530000},
+        {'discord_id': '2', 'name': 'NuvemZ', 'pct': 100.0, 'amount': 530000},
+        {'discord_id': '3', 'name': 'Caio', 'pct': 0.0, 'amount': 0},
+        {'discord_id': '4', 'name': 'Davi', 'pct': 100.0, 'amount': 530000},
+        {'discord_id': '5', 'name': 'Neblina', 'pct': 100.0, 'amount': 530000},
     ]),
 }
 
@@ -65,7 +65,7 @@ for nome, split, liquido in (('ACAMPAMENTO', ACAMPAMENTO, 7_080_000),
 c = campos(DG)
 zerados = [v for k, v in c.items() if 'Sem prata' in k]
 checar(zerados, 'quem ficou com 0 tem que aparecer no embed')
-checar(zerados and '<@3>' in zerados[0], 'o zerado tem que ser nomeado (o Otto)')
+checar(zerados and '<@3>' in zerados[0], 'o zerado tem que ser nomeado (o Caio)')
 
 # e quem recebeu continua listado certo
 dist = ' '.join(v for k, v in c.items() if 'Distribuição' in k)

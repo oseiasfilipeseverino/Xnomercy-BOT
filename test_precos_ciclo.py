@@ -59,7 +59,7 @@ pu._get_conn = abrir
 
 ITENS = [f'T4_X{i}' for i in range(40)]           # 2 chunks de 20
 pu.ALL_ITEMS[:] = ITENS
-pu._get_demand_items = lambda limit=200: []
+fila_de_demanda, pu._get_demand_items = pu._get_demand_items, lambda limit=200: []
 pu.DELAY_BETWEEN = 0
 pedidos = []
 
@@ -113,6 +113,17 @@ async def rodar():
 
 
 asyncio.run(rodar())
+
+fechadas = []
+
+
+class Caiu(Conn):
+    def cursor(self): raise OSError('conexão caiu')
+    def close(self): fechadas.append(1)
+
+
+pu._get_conn = Caiu
+checar(fila_de_demanda() == [] and fechadas == [1], f'fila de demanda: a consulta falhou e a conexão fechou ({len(fechadas)})')
 print()
 if falhas:
     print(f'{len(falhas)} FALHA(S)')

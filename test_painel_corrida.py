@@ -1,7 +1,7 @@
 """Painel do evento nao pode ficar com foto velha quando duas mudancas se cruzam.
 
-15/10, evento 801: o lider tirou o Golldden da vaga 5 ("-5") e ele digitou "5"
-segundos depois. O banco ficou certo (Golldden na 5), mas o painel mostrou
+15/10, evento 801: o lider tirou o Ferrugem da vaga 5 ("-5") e ele digitou "5"
+segundos depois. O banco ficou certo (Ferrugem na 5), mas o painel mostrou
 "Vazio": a atualizacao do "-5" leu a vaga vazia, demorou no Discord e editou
 por ultimo, por cima da certa.
 
@@ -59,18 +59,64 @@ cog = se.ScheduledEventsCog.__new__(se.ScheduledEventsCog)
 cog.bot = types.SimpleNamespace(get_channel=lambda cid: Canal())
 cog._paineis_sumidos = set()
 cog._travas_painel = {}
+cog._redesenho_na_fila = set()
 
 
 async def rodar():
     t1 = asyncio.create_task(cog._update_embed(801))   # o "-5": vaga vazia
     await asyncio.sleep(0.05)
-    banco['vaga5'] = '[AMG] Golldden'                   # o "5" entra no banco
+    banco['vaga5'] = '[AMG] Ferrugem'                   # o "5" entra no banco
     t2 = asyncio.create_task(cog._update_embed(801))
     await asyncio.gather(t1, t2)
 
 asyncio.run(rodar())
-checar(edicoes and edicoes[-1] == ['[AMG] Golldden'],
+checar(edicoes and edicoes[-1] == ['[AMG] Ferrugem'],
        f'painel termina mostrando quem esta no banco (edicoes: {edicoes})')
+
+print('\n-- muita inscrição junta: poucas edições, e o painel termina certo')
+# PERF-02 (12/2026): cada inscrição redesenhava o painel. 30 em 10 s davam 30
+# edições, o Discord segurava, e o painel só ficava certo 17 s depois da última.
+inscritos = []
+portas = []                     # uma por busca no Discord: o teste decide quando ela responde
+database.get_slot_assignments = lambda eid: [{'slot_number': i + 1, 'username': n}
+                                             for i, n in enumerate(inscritos)]
+
+
+async def busca_com_porta(self, mid):
+    portas.append(asyncio.Event())
+    await portas[-1].wait()
+    return Msg()
+
+
+async def correria():
+    edicoes.clear()
+    normal, Canal.fetch_message = Canal.fetch_message, busca_com_porta
+
+    async def inscrever(nome):
+        inscritos.append(nome)
+        await cog._update_embed(900)
+
+    async def respirar():
+        for _ in range(50):
+            await asyncio.sleep(0)
+    tarefas = [asyncio.create_task(inscrever('Pessoa 1'))]
+    await respirar()                                    # a 1ª já leu o banco e espera o Discord
+    tarefas += [asyncio.create_task(inscrever(f'Pessoa {i}')) for i in range(2, 31)]
+    await respirar()
+    portas[0].set()
+    await respirar()                                    # a da fila leu o banco: as 30 estão lá
+    tarefas.append(asyncio.create_task(inscrever('Atrasada')))   # chega no meio desse redesenho
+    await respirar()
+    while not all(t.done() for t in tarefas):
+        for p in portas:
+            p.set()
+        await respirar()
+    Canal.fetch_message = normal
+
+asyncio.run(correria())
+checar(edicoes[-1] == inscritos and len(inscritos) == 31,
+       f'termina com todo mundo, até quem chegou no meio de um redesenho ({len(edicoes[-1])} de {len(inscritos)})')
+checar(len(edicoes) == 3, f'31 inscrições, 3 edições, e não uma por inscrição ({len(edicoes)})')
 
 print('\n-- depois do deploy: redesenha os paineis abertos, uma vez')
 # No deploy o bot antigo e o novo respondem juntos por uns segundos; a trava

@@ -9,7 +9,8 @@ from discord import app_commands
 from discord.ext import commands
  
 import database
-from permissions import is_financial
+from discord_utils import sem_derrubar
+from permissions import SO_LIDERANCA, is_financial
  
 AGUARDANDO_CHANNEL_ID = '1442820573632663662'
  
@@ -42,7 +43,7 @@ class SetupCog(commands.Cog):
     @app_commands.command(name='setup', description='[LÍDER] Cria e configura toda a estrutura do bot.')
     async def setup(self, interaction: discord.Interaction):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
  
         await interaction.response.defer(thinking=True)
@@ -134,8 +135,8 @@ class SetupCog(commands.Cog):
         from events import CreateEventView
         async for msg in ch_criar.history(limit=20):
             if msg.author == guild.me:
-                try: await msg.delete()
-                except Exception: pass
+                with sem_derrubar('setup: apagar o painel antigo', discord.NotFound):
+                    await msg.delete()
  
         embed_criar = discord.Embed(
             title='⚔️ Criar Evento | XnoMercy',
@@ -147,8 +148,8 @@ class SetupCog(commands.Cog):
         # ── Posta painel inicial em #participar ────────────────────────────────
         async for msg in ch_part.history(limit=20):
             if msg.author == guild.me:
-                try: await msg.delete()
-                except Exception: pass
+                with sem_derrubar('setup: apagar o painel antigo', discord.NotFound):
+                    await msg.delete()
  
         embed_part = discord.Embed(
             title='⚔️ Eventos em Andamento | XnoMercy',

@@ -41,10 +41,17 @@ import permissions
 import auto_purge as ap
 
 
+async def run_db(fn, *a):
+    return fn(*a)
+
+ap.database.run_db = run_db
+
+
 # ── Discord falso ────────────────────────────────────────────────────────────
 class Membro:
     def __init__(self, nick, bot=False):
         self.nick = nick
+        self.id = nick          # o vínculo é pelo id; aqui basta ser único
         self.display_name = nick
         self.bot = bot
         self.mention = f'@{nick}'
@@ -89,21 +96,25 @@ class Inter:
         self.user = types.SimpleNamespace(display_name='Oseias', roles=[])
 
 
-# ── Cenario montado com nomes REAIS dos incidentes ───────────────────────────
-# ViKiNhO25 e gomesxpl: rebaixados em 17/08 batendo EXATAMENTE com a API.
-# BengaziN/BangziN: rebaixado por uma letra de diferenca.
+# ── Cenario no formato dos incidentes, com nomes inventados ──────────────────
+# RaioAzul25 e nevoaxpl: rebaixados em 17/08 batendo EXATAMENTE com a API.
+# Tempesta/Tmpasta: rebaixado por uma letra de diferenca.
 # FulanoQueSaiu: saiu de verdade, Amigo esta correto.
 AMIGOS = [
-    Membro('[AMG] ViKiNhO25'),          # na guild, apelido bate
-    Membro('[AMG] gomesxpl'),           # na guild, apelido bate
-    Membro('[AMG] BengaziN'),           # na guild como BangziN, apelido difere
+    Membro('[AMG] RaioAzul25'),         # na guild, apelido bate
+    Membro('[AMG] nevoaxpl'),           # na guild, apelido bate
+    Membro('[AMG] Tempesta'),           # na guild como Tmpasta, apelido difere
     Membro('[AMG] FulanoQueSaiu'),      # saiu mesmo
     Membro('SemPrefixoNenhum'),         # nao da pra conferir
     Membro('[AMG] RoboDaGuilda', bot=True),   # bot, ignorado
 ]
 GUILD_ALBION = {n.lower(): n for n in
-                ('ViKiNhO25', 'gomesxpl', 'BangziN', 'Lapreotheking',
-                 'LKMAJOR', 'Carabit6', 'Zarpam', 'HozaH')}
+                ('RaioAzul25', 'nevoaxpl', 'Tmpasta', 'ReiDoGelo',
+                 'TROVOADA', 'Montanh4', 'Ventoz', 'NuvemZ')}
+
+# No registro: quem voltou com o mesmo nome. Sem vínculo: test_vinculo.py.
+ap.database.personagens_vinculados = lambda: {
+    '[AMG] RaioAzul25': 'RaioAzul25', '[AMG] nevoaxpl': 'nevoaxpl'}
 
 cog = ap.AutoPurgeCog.__new__(ap.AutoPurgeCog)   # sem __init__: nao inicia o laco
 
@@ -135,9 +146,9 @@ print('\n-- separa os tres casos, e cada um pede uma acao diferente')
 i = rodar()
 d = texto_de(i)
 checar(i.response.deferido, 'deferiu antes (a rota de membros leva 31-34s)')
-checar('ViKiNhO25' in d and 'gomesxpl' in d, 'acha quem voltou com apelido igual')
+checar('RaioAzul25' in d and 'nevoaxpl' in d, 'acha quem voltou com apelido igual')
 checar('VOLTOU pra guild' in d, 'e diz o que fazer: devolver Membro e [NM]')
-checar('BengaziN' in d and 'BangziN' in d,
+checar('Tempesta' in d and 'Tmpasta' in d,
        'acha quem voltou com apelido DIFERENTE, e mostra os dois nomes')
 checar('apelido DIFERENTE' in d,
        'separado dos outros — aqui o nick tambem precisa de conserto, senao '
@@ -181,17 +192,17 @@ permissions.is_financial = lambda u: True
 
 print('\n-- o extrator de nick e o MESMO do auto-purge, so muda o prefixo')
 # Duplicar o tratamento de emoji/acento num segundo lugar foi o que produziu os
-# falsos positivos do BangziN, Carabito e Zarpam. Reusar e' o ponto.
-m = Membro('[AMG] Carabitó 🏹')
+# falsos positivos de tres pessoas que estavam na guild. Reusar e' o ponto.
+m = Membro('[AMG] Montanhá 🏹')
 c, _ = cog._extract_albion_nick(m, prefixo='[AMG]')
-checar(c and 'Carabito' in c, f'tira acento e emoji igual ao [NM] ({c})')
-c2, _ = cog._extract_albion_nick(Membro('[NM] Carabitó 🏹'))
-checar(c2 and 'Carabito' in c2, 'e o caminho do [NM] continua funcionando')
+checar(c and 'Montanha' in c, f'tira acento e emoji igual ao [NM] ({c})')
+c2, _ = cog._extract_albion_nick(Membro('[NM] Montanhá 🏹'))
+checar(c2 and 'Montanha' in c2, 'e o caminho do [NM] continua funcionando')
 checar(cog._extract_albion_nick(Membro('[NM] X'), prefixo='[AMG]') == (None, False),
        'prefixo errado nao casa (nao mistura os dois mundos)')
 
 print('\n-- afericao')
-checar('ViKiNhO25' in texto_de(rodar()) and 'ViKiNhO25' not in d2,
+checar('RaioAzul25' in texto_de(rodar()) and 'RaioAzul25' not in d2,
        'o detector distingue os cenarios (senao nao esta medindo nada)')
 
 if falhas:

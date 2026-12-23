@@ -191,6 +191,21 @@ def meu_saldo(saldo):
 so_privadas(meu_saldo(RuntimeError('banco fora')), '/meu-saldo com o banco fora')
 publica_com_embed(meu_saldo(1000.0), '/meu-saldo')
 
+
+def saldo_membro():
+    bank.is_financial = lambda u: True
+    banco.clear()
+    banco.update(get_player_balance=1000.0, get_player_rank=3)
+    it = Interacao(user=membro())
+    rodar(bank.BankCog.saldo_membro.callback(cog_bank, it, membro(7, 'Beltrano')))
+    return it
+
+# UX-11: tela de saldo diz "player", como a lista de saldos e a ajuda.
+for it, rotulo in ((meu_saldo(1000.0), '/meu-saldo'), (saldo_membro(), '/saldo_membro')):
+    e = it.mensagens[0][0]
+    nomes = [e.title] + [f.name for f in e.fields]
+    checar('Player' in nomes and not any('Membro' in n for n in nomes), f'{rotulo}: a tela diz "Player" ({nomes})')
+
 permissions.has_permission = lambda u, p: True
 banco.clear()
 banco.update(get_all_balances=[])

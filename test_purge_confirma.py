@@ -3,26 +3,30 @@
 Pedido do Oseias em 06/09: "o auto purge pode rebaixar mas deve se confirmar se
 estamos tendo contato direto com a api".
 
-O ciclo busca a lista de membros no COMECO. Entre aquela busca e o momento de
-mexer no cargo passam os strikes, as consultas ao banco e a montagem dos avisos.
-E a decisao e' irreversivel pra quem esta do outro lado: perde cargo e nick.
-
-E' o que faltava explicar dois casos de 17/08: ViKiNhO25 e gomesxpl batiam
-EXATAMENTE com o nome na API e mesmo assim foram rebaixados. A correcao de
-apelido divergente nao explica esses dois — resposta PARCIAL da API explica, e
-e' o unico caminho que sobrou. A segunda busca fecha essa porta sem precisar
-provar qual foi.
+A decisao e' irreversivel pra quem esta do outro lado: perde cargo e nick. E' o
+que faltava explicar dois casos de 17/08: duas pessoas batiam EXATAMENTE com o
+nome na API e mesmo assim foram rebaixadas. A correcao de apelido divergente nao
+explica as duas — resposta PARCIAL da API explica, e e' o unico caminho que
+sobrou. A segunda busca fecha essa porta sem precisar provar qual foi.
 
 Tres desfechos, e nenhum rebaixa na duvida:
-    API nao responde   -> ninguem e rebaixado, strikes ficam, proximo ciclo tenta
-    resposta curta     -> idem (mesma trava de sanidade da 1a busca)
-    pessoa reapareceu  -> sai da fila e tem o strike ZERADO
+    API nao responde   -> ninguem e rebaixado, a falta fica, proximo ciclo tenta
+    resposta curta     -> idem
+    pessoa reapareceu  -> tem a falta ZERADA
+
+Ate' a revisao de dezembro este teste procurava trechos no codigo. Agora executa o
+ciclo de verdade, com Discord, banco e API de mentira. Lista incompleta e saida em
+massa: test_purge_massa.py. Emoji no apelido: test_purge_reaparece.py.
 
 Uso:  python test_purge_confirma.py
 """
+import asyncio
+import contextlib
+import io
 import pathlib
-import re
 import sys
+import threading
+import types
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
@@ -36,81 +40,83 @@ def checar(cond, label):
 
 
 import auto_purge as ap
+import database
 
-FONTE = (pathlib.Path(__file__).parent / 'auto_purge.py').read_text(encoding='utf-8')
+MEMBRO, AMIGO = types.SimpleNamespace(name='Membro'), types.SimpleNamespace(name='Amigo')
+GUILD = [f'Fica{i:02d}' for i in range(20)]
 
-# Onde cada coisa acontece no arquivo. A ORDEM e' o ponto todo: confirmar depois
-# de rebaixar nao confirma nada.
-i_decide = FONTE.find('to_purge.append(')
-i_confirma = FONTE.find('confirmando com a API antes de rebaixar')
-i_aplica = FONTE.find('for member, albion_nick in to_purge:')
-i_remove = FONTE.find('await member.remove_roles(membro_role')
 
-print('\n-- a confirmacao existe e esta no lugar certo')
-checar(i_confirma != -1, 'existe uma segunda consulta antes de rebaixar')
-checar(i_decide < i_confirma,
-       'ela vem DEPOIS de decidir quem sairia (senao nao ha o que confirmar)')
-checar(i_confirma < i_aplica,
-       'e ANTES do laco que mexe no cargo (confirmar depois nao confirma nada)')
-checar(i_confirma < i_remove,
-       'e antes do remove_roles, que e a acao irreversivel')
+def ciclo(segunda):
+    """Um ciclo com o Fulano fora da 1a busca, ja com uma falta do ciclo anterior.
+    Devolve (o que aconteceu, em ordem; faltas; avisos no canal de logs; log; threads das buscas)."""
+    ordem, avisos, faltas, threads = [], [], {'1': 1}, []
 
-print('\n-- ela busca DE NOVO, nao reusa a lista velha')
-bloco = FONTE[i_confirma:i_aplica] if i_confirma != -1 else ''
-checar('_get_guild_members_albion' in bloco,
-       'chama a API outra vez (reusar a lista do inicio nao confirmaria nada)')
-checar('run_in_executor' in bloco,
-       'e fora do event loop, como a primeira busca — senao trava o bot')
+    async def tirar(papel, **kw): ordem.append('tirou o cargo')
+    async def por(papel, **kw): ordem.append('pos Amigo')
+    async def renomear(nick=None, **kw): ordem.append(nick)
+    fulano = types.SimpleNamespace(id=1, nick='[NM] Fulano', display_name='[NM] Fulano', mention='<@1>',
+                                   bot=False, roles=[MEMBRO], remove_roles=tirar, add_roles=por, edit=renomear)
+
+    async def enviar(texto=None, **kw): avisos.append(texto or '')
+    servidor = types.SimpleNamespace(roles=[MEMBRO, AMIGO], members=[fulano],
+                                     get_channel=lambda cid: types.SimpleNamespace(send=enviar))
+    respostas = [GUILD, segunda]
+
+    def buscar(gid):
+        ordem.append('busca')
+        threads.append(threading.current_thread())
+        r = respostas.pop(0)
+        return None if r is None else {n.lower(): n for n in r}
+
+    def somar(did, nome):
+        faltas[did] = faltas.get(did, 0) + 1
+        return faltas[did]
+
+    async def run_db(fn, *a):
+        return {'purge_strike_add': somar, 'purge_strike_clear': lambda did: faltas.pop(did, None),
+                'vincular_quem_falta': lambda pares: 0, 'get_config': lambda chave: '77'}[fn.__name__](*a)
+    cog = ap.AutoPurgeCog.__new__(ap.AutoPurgeCog)
+    cog._get_guild = lambda: servidor
+    cog._get_albion_guild_id = lambda: 'g'
+    cog._get_guild_members_albion = buscar
+    cog._get_contagem_oficial = lambda gid: 20
+    original, database.run_db = database.run_db, run_db
+    saida = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(saida):
+            asyncio.run(ap.AutoPurgeCog.purge_check_task.coro(cog))
+    finally:
+        database.run_db = original
+    return ordem, faltas, avisos, saida.getvalue(), threads
+
+
+print('\n-- quem saiu mesmo: so depois de buscar DE NOVO')
+ordem, faltas, avisos, log, threads = ciclo(GUILD)
+checar(ordem == ['busca', 'busca', 'tirou o cargo', 'pos Amigo', '[AMG] Fulano'],
+       f'busca duas vezes e so entao mexe no cargo ({ordem})')
+checar(all(t is not threading.main_thread() for t in threads),
+       'as duas buscas correm fora do event loop — senao trava o bot')
 
 print('\n-- API fora na confirmacao NAO rebaixa ninguem')
-checar('confirmacao is None' in bloco, 'trata a API sem resposta')
-checar('MIN_MEMBERS_SANITY' in bloco,
-       'e tambem a resposta curta demais (mesma trava da 1a busca)')
-i_abort = bloco.find('ABORTADO na confirmacao')
-i_return = bloco.find('return', i_abort)
-checar(i_abort != -1 and i_return != -1,
-       'nesses casos SAI da funcao antes de mexer em cargo')
-checar('os strikes ficam' in bloco or 'strikes ficam' in bloco,
-       'e os strikes sao preservados pro proximo ciclo tentar de novo')
+ordem, faltas, avisos, log, _ = ciclo(None)
+checar(ordem == ['busca', 'busca'], f'API sem resposta: nenhum cargo mexido ({ordem})')
+checar(faltas == {'1': 2}, f'a falta fica, pro proximo ciclo tentar de novo ({faltas})')
+checar('ABORTADO na confirmacao' in log and any('não respondeu' in a for a in avisos),
+       f'fica no log e avisa a lideranca ({avisos})')
 
-print('\n-- quem REAPARECEU sai da fila e tem o strike zerado')
-checar('REAPARECEU' in bloco, 'o caso de reaparecer e tratado')
-checar('purge_strike_clear' in bloco,
-       'e o strike e ZERADO (senao a pessoa cai no proximo ciclo mesmo assim)')
-i_reap = bloco.find('sobreviventes = ')
-i_filtra = bloco.find('to_purge = [(m, n) for m, n in to_purge')
-checar(i_reap != -1 and i_filtra > i_reap,
-       'a fila e refiltrada com quem sobrou')
+print('\n-- resposta curta demais tambem nao confirma nada')
+ordem, faltas, avisos, log, _ = ciclo(GUILD[:3])
+checar(ordem == ['busca', 'busca'] and faltas == {'1': 2}, f'3 nomes numa guild de 20: idem ({ordem}, {faltas})')
+checar(any('só 3 de 20 membros' in a for a in avisos), f'e diz o que a API respondeu ({avisos})')
 
-print('\n-- reaparecer nao pode acontecer em silencio')
+print('\n-- quem REAPARECEU tem a falta zerada')
+ordem, faltas, avisos, log, _ = ciclo(GUILD + ['Fulano'])
+checar(ordem == ['busca', 'busca'], f'nao perde o cargo ({ordem})')
+checar(faltas == {}, f'e a falta e ZERADA (senao a pessoa cai no proximo ciclo mesmo assim) ({faltas})')
 # Se a 1a busca vem incompleta, isso precisa ficar registrado: e o unico jeito
 # de saber com que frequencia a API responde pela metade.
-checar('print(' in bloco[i_reap:i_reap + 700] if i_reap != -1 else False,
-       'fica no log do Railway')
-checar('ch.send(' in bloco[i_reap:] if i_reap != -1 else False,
-       'e avisa no canal de logs')
-
-print('\n-- a trava de rebaixamento em massa continua')
-# A confirmacao e' uma camada A MAIS, nao substitui a que ja existia.
-checar('MAX_PURGE_RATIO' in FONTE, 'MAX_PURGE_RATIO ainda esta la')
-i_ratio = FONTE.find('len(to_purge) > max(MIN_MEMBERS_SANITY, checked * MAX_PURGE_RATIO)')
-checar(i_ratio != -1 and i_ratio < i_confirma,
-       'e roda ANTES da confirmacao (nao gasta chamada de API num ciclo que ja '
-       'ia abortar)')
-
-print('\n-- e a protecao de apelido divergente tambem')
-checar(hasattr(ap, 'SEMELHANCA_MINIMA'), 'o corte de semelhanca continua')
-checar('_parecido_na_guild' in FONTE, 'e a checagem tambem')
-i_parecido = FONTE.find('parecido = _parecido_na_guild')
-checar(i_parecido != -1 and i_parecido < i_decide,
-       'rodando antes de alguem entrar na fila de rebaixamento')
-
-print('\n-- afericao')
-# Se a busca de indices nao acha nada, todas as checagens de ordem passariam
-# comparando -1 com -1. Este par garante que os ancoras existem de verdade.
-checar(all(i > 0 for i in (i_decide, i_confirma, i_aplica, i_remove)),
-       f'os 4 ancoras foram encontrados no arquivo '
-       f'({i_decide}, {i_confirma}, {i_aplica}, {i_remove})')
+checar('REAPARECEU' in log and any('Fulano' in a and 'reapareceram' in a for a in avisos),
+       'e nao acontece em silencio: fica no log e no canal de logs')
 
 if falhas:
     print(f'\nFALHOU: {len(falhas)}\n')

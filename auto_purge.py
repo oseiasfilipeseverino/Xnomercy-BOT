@@ -15,7 +15,8 @@ from discord.ext import commands, tasks
 import requests
 
 import database
-from discord_utils import SEM_MENCOES, alertar_financeiro
+from discord_utils import alertar_financeiro, log_channel, sem_derrubar
+from energy_notifications import _palavras
 import config
 
 ALBION_API = 'https://gameinfo.albiononline.com/api/gameinfo'
@@ -30,7 +31,7 @@ CHECK_INTERVAL = 21600  # 6 horas
 # (tira cargo Membro, poe Amigo e renomeia pra [AMG]) — estrago enorme e
 # chato de desfazer na mao, membro por membro.
 def _sem_acento(s):
-    """"Carabitó" -> "Carabito". Nome de conta do Albion e' ASCII, mas o apelido do
+    """"Montanhá" -> "Montanha". Nome de conta do Albion e' ASCII, mas o apelido do
     Discord as vezes vem com acento — sem normalizar, a comparacao com a API falhava
     e a pessoa era rebaixada por engano."""
     if not s:
@@ -42,24 +43,23 @@ def _sem_acento(s):
 # Quantas verificacoes CONSECUTIVAS alguem precisa aparecer como fora da guild antes
 # de ser rebaixado. Com o ciclo de 6h, 2 significa ~6h de ausencia confirmada.
 #
-# Existe porque a API do Albion devolve resposta INCOMPLETA de vez em quando: o
-# Carabit6 foi rebaixado estando na guild (verificado consultando a API na mao logo
+# Existe porque a API do Albion devolve resposta INCOMPLETA de vez em quando: um
+# membro foi rebaixado estando na guild (verificado consultando a API na mao logo
 # depois — ele estava lá, entre 99 membros). Uma resposta faltando 1 pessoa passa por
 # qualquer trava de volume, entao a unica defesa real e' nao agir na primeira vez.
 STRIKES_TO_PURGE = 2
 
 MIN_MEMBERS_SANITY = 5
-# Se mais de 30% dos membros checados sumirem de uma vez, tambem e' suspeito —
-# A MENOS que a lista da API bata com a contagem oficial da guild (ver
-# _lista_completa). Sem essa saida, uma limpeza de verdade travava o purge pra
-# sempre: em 06/10 a lideranca tirou ~90 da guild de uma vez e o bot abortou
-# todo ciclo ("56 de 138 seriam rebaixados — parece falha da API"), com a API
-# respondendo 101 nomes pra uma guild de 97 membros oficiais.
-MAX_PURGE_RATIO = 0.30
 
 
 def _lista_completa(tamanho_lista, contagem_oficial):
-    """A lista de membros da API veio inteira?
+    """A lista de membros da API veio inteira? Sem isso ninguém é rebaixado.
+
+    Ate' a revisao de dezembro (BUG-E3) a pergunta so' era feita quando mais de
+    30% sairiam de uma vez: uma lista faltando 20% dos nomes, duas vezes
+    seguidas, rebaixava esses 20%. Limpeza de verdade continua passando: em 06/10
+    a lideranca tirou ~90 de uma vez, e a API respondia 101 nomes pra uma guild
+    de 97 membros oficiais.
 
     Falha da API que preocupa e' a resposta PARCIAL (lista curta). A contagem
     oficial vem de outra rota (/guilds/{id}, rapida) — lista do tamanho dela
@@ -72,10 +72,10 @@ def _lista_completa(tamanho_lista, contagem_oficial):
 
 # Quao parecido um apelido do Discord precisa ser de um nome da guild pra ser
 # tratado como "e a mesma pessoa, so escreveu diferente". Calibrado contra os
-# 171 membros reais em 19/08/2026: neste valor os quatro casos do log
-# (BengaziN/BangziN, JhonHorse/JhonHoorse, Carlinhodmg/CarlinhoDmg,
-# Carabito/Carabit6) sao reconhecidos, e nenhum nome de quem saiu de verdade e
-# aproximado por engano.
+# 171 membros reais em 19/08/2026: neste valor os quatro casos do log (aqui com
+# nomes inventados: Tempesta/Tmpasta, LoboCinza/LoboCiinza,
+# EstrelinhaXyz/Estrelinhaxyz, Montanha/Montanh4) sao reconhecidos, e nenhum
+# nome de quem saiu de verdade e aproximado por engano.
 SEMELHANCA_MINIMA = 0.78
 
 
@@ -91,17 +91,17 @@ def _parecido_na_guild(candidatos, membros_albion, nomes_originais):
 
     A causa 2 e' comum e PERMANENTE — e por ser permanente, o sistema de strikes
     nao protege: a pessoa leva strike todo ciclo ate ser rebaixada. Foi o que
-    aconteceu, com os nomes no log provando:
+    aconteceu, com os nomes no log provando (aqui, inventados com a mesma diferenca):
 
-        Discord "BengaziN"   ->  Albion "BangziN"
-        Discord "JhonHorse"  ->  Albion "JhonHoorse"
+        Discord "Tempesta"   ->  Albion "Tmpasta"
+        Discord "LoboCinza"  ->  Albion "LoboCiinza"
 
     Os dois estavam na guild o tempo todo (conferido: a API devolve os 171
     membros e ambos estao la). Perderam o cargo por uma letra de diferenca.
 
     O corte foi CALIBRADO contra a guild real (171 nomes da API), nao chutado:
     0.78 acerta os quatro casos que o log registrou e nao aproxima ninguem que
-    saiu de verdade. Acima de 0.80 o BengaziN/BangziN escapa (semelhanca 0.80);
+    saiu de verdade. Acima de 0.80 o Tempesta/Tmpasta escapa (semelhanca 0.80);
     abaixo de 0.70 nao foi testado e nao vale arriscar.
     """
     import difflib
@@ -110,6 +110,54 @@ def _parecido_na_guild(candidatos, membros_albion, nomes_originais):
         if perto:
             return nomes_originais.get(perto[0], perto[0])
     return None
+
+
+def _situacao(candidatos, confiavel, nomes_albion):
+    """(situação, nome parecido) de um apelido diante da lista da API. Só 'ausente'
+    pode levar a rebaixamento; em 'na guild', 'sem conferir' e 'parecido' o cargo fica."""
+    # Testa todos os candidatos (cru, sem emoji, etc).
+    if any(c.lower() in nomes_albion for c in candidatos):
+        return 'na guild', None
+    # Se o apelido nao permite isolar um nome de conta plausivel, NAO rebaixa:
+    # apelido decorado nao e' prova de que a pessoa saiu da guild.
+    if not confiavel:
+        return 'sem conferir', None
+    # Alguem na guild com nome PARECIDO: quase certamente e' o apelido do Discord
+    # que esta diferente do nome no Albion (uma letra a mais), nao saida da guild.
+    # As faltas seguidas nao protegem disso: a divergencia e' PERMANENTE, e a pessoa
+    # levava falta todo ciclo ate cair.
+    parecido = _parecido_na_guild(candidatos, nomes_albion, nomes_albion)
+    return ('parecido', parecido) if parecido else ('ausente', None)
+
+
+def decidir_purge(nomes_albion, gente, faltas, oficial):
+    """Quem rebaixar, sem Discord, banco nem API: ([ids], '') ou ([], motivo de não decidir).
+
+    nomes_albion: {minúsculo: nome} da API; gente: [(id, candidatos, confiavel)];
+    faltas: {id: verificações seguidas ausente, já com esta}; oficial: total de
+    membros da guild pela outra rota (None se ela não respondeu)."""
+    if not _lista_completa(len(nomes_albion), oficial):
+        return [], (f'a lista de membros da API veio com {len(nomes_albion)} nomes, mas a guild '
+                    f'tem {oficial} membros' if oficial
+                    else 'não deu pra conferir o total de membros da guild na API')
+    return [i for i, candidatos, confiavel in gente
+            if faltas.get(i, 0) >= STRIKES_TO_PURGE
+            and _situacao(candidatos, confiavel, nomes_albion)[0] == 'ausente'], ''
+
+
+def _vinculos_certos(membros, membro_role, nomes_albion):
+    """[(discord_id, personagem)] de quem se registrou antes de o vínculo existir (SEG-12).
+
+    Só quando não há dúvida: tem Membro e [NM], o apelido sem a tag e sem emoji é, por
+    inteiro, o nome de alguém da guild ("Lobo Mau" não é "Lobo"), e mais ninguém no
+    servidor usa esse nome. Os outros ficam sem vínculo, e o bot pergunta."""
+    def nome(m):
+        palavras = _palavras(m.nick or m.display_name)
+        return next(iter(palavras)) if len(palavras) == 1 else ''
+    usados = [nome(m) for m in membros if not m.bot]
+    return [(str(m.id), nomes_albion[nome(m)]) for m in membros
+            if not m.bot and membro_role in m.roles and (m.nick or '').startswith('[NM]')
+            and nome(m) in nomes_albion and usados.count(nome(m)) == 1]
 
 
 class AutoPurgeCog(commands.Cog):
@@ -144,10 +192,10 @@ class AutoPurgeCog(commands.Cog):
                     return r.json()
                 ultimo = f'HTTP {r.status_code}'
             except Exception as e:
-                ultimo = repr(e)
+                ultimo = e
             if n < tentativas:
                 time.sleep(2 * n)          # 2s, 4s
-        print(f'[auto_purge] {rotulo} falhou em {tentativas} tentativas: {ultimo}')
+        print(f'[auto_purge] {rotulo} falhou em {tentativas} tentativas: {ultimo!r}', file=sys.stderr)
         return None
 
     def _get_albion_guild_id(self):
@@ -195,8 +243,8 @@ class AutoPurgeCog(commands.Cog):
         if membros is None:
             return None
         # {minusculo: nome como o jogo escreve}. O minusculo e' pra comparar; o
-        # original e' pro aviso poder dizer "provavelmente e' BangziN" em vez de
-        # jogar "bangzin" na cara de quem vai arrumar o apelido.
+        # original e' pro aviso poder dizer "provavelmente e' TmpastA" em vez de
+        # jogar "tmpasta" na cara de quem vai arrumar o apelido.
         return {m.get('Name', '').lower(): m.get('Name', '')
                 for m in membros if m.get('Name')}
 
@@ -210,18 +258,18 @@ class AutoPurgeCog(commands.Cog):
             Nesse caso o auto-purge NAO rebaixa — so avisa. Duvida nunca pode
             virar rebaixamento automatico.
 
-        Muita gente decora o apelido do Discord ("[NM] BangziN 🏹", "[NM] Zarpam 🏃").
+        Muita gente decora o apelido do Discord ("[NM] Tmpasta 🏹", "[NM] Ventoz 🏃").
         A versao anterior devolvia tudo depois do "[NM] " cru, emoji incluso, entao
-        "bangzin 🏹" era comparado com a lista da API — nunca casava, e a pessoa era
+        "tmpasta 🏹" era comparado com a lista da API — nunca casava, e a pessoa era
         rebaixada mesmo estando na guild (falso positivo confirmado em producao:
-        BangziN, Carabito e Zarpam perderam o cargo estando na guild). Nome de conta
-        do Albion nao tem emoji nem espaco, entao aqui isolamos o primeiro trecho
-        que se parece com um nome de conta de verdade.
+        três pessoas perderam o cargo estando na guild). Nome de conta do Albion
+        nao tem emoji nem espaco, entao aqui isolamos o primeiro trecho que se
+        parece com um nome de conta de verdade.
         """
         # `prefixo` existe pro /conferir_amigos poder ler apelido "[AMG] Fulano"
         # com esta MESMA logica. Duplicar o tratamento de emoji e acento aqui foi
-        # o que produziu os falsos positivos do BangziN, Carabito e Zarpam — e um
-        # segundo lugar com a mesma regra escrita de novo erraria de novo.
+        # o que produziu os três falsos positivos citados acima — e um segundo
+        # lugar com a mesma regra escrita de novo erraria de novo.
         nick = discord_member.nick or discord_member.display_name or ''
         if nick.startswith(prefixo + ' '):
             resto = nick[len(prefixo) + 1:].strip()
@@ -249,9 +297,9 @@ class AutoPurgeCog(commands.Cog):
         # números e underscore — sem acento, sem emoji, sem símbolo).
         #
         # A regra anterior era "algum candidato parece um nome válido", e isso era
-        # fraco demais: com o apelido "[NM] Carabitó", o recorte "Carabit" parece um
+        # fraco demais: com o apelido "[NM] Montanhá", o recorte "Montanh" parece um
         # nome válido, então o bot se dava por confiante e rebaixava — mesmo o nome
-        # real dele podendo ser "Carabito"/"Carabit6". Parecer um nome válido não é
+        # real dele podendo ser "Montanha"/"Montanh4". Parecer um nome válido não é
         # o mesmo que SER o nome da pessoa. Se houver qualquer caractere estranho no
         # nome, agora preferimos avisar a liderança em vez de mexer no cargo.
         confiavel = bool(re.fullmatch(r'[A-Za-z0-9_]{3,16}', primeiro))
@@ -277,338 +325,289 @@ class AutoPurgeCog(commands.Cog):
                 guild, '⚠️ Auto-purge parado',
                 f'Não rodou nas últimas {self._falhas} tentativas: {motivo}.\n\n'
                 'Enquanto isso, quem sai da guild no Albion continua com o cargo '
-                'de **Membro** no Discord.')
+                'de **Membro** no Discord. O bot segue tentando sozinho; se amanhã ainda estiver parado, '
+                'rode `/diag_albion` e avise quem cuida do bot.')
 
     @tasks.loop(seconds=CHECK_INTERVAL)
     async def purge_check_task(self):
         try:
-            # run_in_executor: requests.get e' SINCRONO. Chamado direto aqui, ele
-            # congelava o bot INTEIRO (nenhum comando respondia, ninguem conseguia
-            # entrar em slot de evento) por ate 15-20s a cada ciclo — e isso nao e'
-            # teorico: o log de producao ja mostrou "Read timed out (read timeout=15)"
-            # exatamente aqui.
-            loop = asyncio.get_event_loop()
-            guild_id = await loop.run_in_executor(None, self._get_albion_guild_id)
-            if not guild_id:
-                await self._avisar_parado('não consegui descobrir o id da guild')
-                return
-
-            # {minusculo: nome original}. O `in` continua funcionando igual
-            # (dict testa a chave), e o original serve pro aviso de apelido
-            # divergente dizer o nome como o jogo escreve.
-            nomes_albion = await loop.run_in_executor(
-                None, self._get_guild_members_albion, guild_id)
-            if nomes_albion is None:
-                await self._avisar_parado('a API do Albion não respondeu')
-                return
-            albion_members = nomes_albion
-
-            self._falhas = 0
-
-            # Resposta vazia/curta demais = glitch da API, nao guild dissolvida.
-            if len(albion_members) < MIN_MEMBERS_SANITY:
-                print(f'[auto_purge] ABORTADO: API devolveu so {len(albion_members)} membro(s) — '
-                      f'resposta suspeita, nada foi alterado.')
-                return
-
-            discord_guild = self._get_guild()
-            if not discord_guild:
-                return
-
-            membro_role = discord.utils.get(discord_guild.roles, name=ROLE_MEMBRO)
-            amigo_role = discord.utils.get(discord_guild.roles, name=ROLE_AMIGO)
-
-            if not membro_role:
-                print('[auto_purge] Role Membro nao encontrada')
-                return
-            if not amigo_role:
-                print(f'[auto_purge] Role {ROLE_AMIGO} nao encontrada — crie no Discord')
-                return
-
-            # 1a passada: so DECIDE quem sairia, sem alterar nada ainda. Isso
-            # permite abortar tudo se o resultado parecer um falso positivo em
-            # massa (ver MAX_PURGE_RATIO) antes de mexer no cargo de alguem.
-            to_purge = []
-            cands_de = {}   # member.id -> todos os candidatos do apelido (ver a confirmação)
-            checked = 0
-            nao_verificaveis = []
-            apelidos_divergentes = []   # apelido != nome no Albion
-
-            for member in discord_guild.members:
-                if member.bot:
-                    continue
-                if membro_role not in member.roles:
-                    continue
-
-                candidatos, confiavel = self._extract_albion_nick(member)
-                if not candidatos:
-                    continue
-
-                checked += 1
-
-                # Ainda esta na guild? Testa todos os candidatos (cru, sem emoji, etc).
-                if any(c.lower() in albion_members for c in candidatos):
-                    await database.run_db(database.purge_strike_clear, str(member.id))
-                    continue
-
-                # Nenhum candidato casou. Se o apelido nao permite isolar um nome de
-                # conta plausivel, NAO rebaixa: apelido decorado nao e' prova de que a
-                # pessoa saiu da guild. Só avisa pra liderança arrumar o apelido.
-                if not confiavel:
-                    nao_verificaveis.append((member, candidatos[0]))
-                    continue
-
-                # Tem alguem na guild com nome PARECIDO? Entao quase certamente e'
-                # o apelido do Discord que esta diferente do nome no Albion, nao
-                # saida da guild. Rebaixar aqui e' o erro que vinha acontecendo:
-                #
-                #   Discord "BengaziN"   ->  Albion "BangziN"
-                #   Discord "JhonHorse"  ->  Albion "JhonHoorse"
-                #
-                # Os dois estavam na guild e perderam o cargo por uma letra. E o
-                # sistema de strikes nao ajudava: divergencia de apelido e'
-                # PERMANENTE, entao a pessoa levava strike todo ciclo ate cair.
-                parecido = _parecido_na_guild(candidatos, albion_members, nomes_albion)
-                if parecido:
-                    await database.run_db(database.purge_strike_clear, str(member.id))
-                    apelidos_divergentes.append((member, candidatos[0], parecido))
-                    continue
-
-                # Confirmacao em multiplas verificacoes: a API do Albion as vezes
-                # devolve lista incompleta, e agir na primeira observacao ja rebaixou
-                # gente que estava na guild. So entra na fila apos STRIKES_TO_PURGE.
-                # run_db: este loop percorre TODOS os membros da guild (99+). Chamada
-                # sincrona aqui trava o event loop por ~1 round-trip de banco por
-                # membro — vários segundos de bot mudo por ciclo. Mesma familia do
-                # congelamento de 15-20s do requests.get que ja corrigimos aqui.
-                strikes = await database.run_db(database.purge_strike_add, str(member.id), candidatos[0])
-                if strikes < STRIKES_TO_PURGE:
-                    print(f'[auto_purge] {candidatos[0]}: ausente na API '
-                          f'({strikes}/{STRIKES_TO_PURGE}) — aguardando confirmacao')
-                    continue
-
-                to_purge.append((member, candidatos[0]))
-                cands_de[member.id] = candidatos
-
-            em_massa = checked and len(to_purge) > max(MIN_MEMBERS_SANITY, checked * MAX_PURGE_RATIO)
-            if em_massa:
-                oficial = await loop.run_in_executor(None, self._get_contagem_oficial, guild_id)
-                if _lista_completa(len(albion_members), oficial):
-                    print(f'[auto_purge] saida em massa CONFIRMADA: {len(to_purge)} de {checked} '
-                          f'— a lista da API tem {len(albion_members)} nomes e a guild tem '
-                          f'{oficial} membros oficialmente, entao a lista veio inteira.')
-                else:
-                    detalhe = (f'a lista veio com {len(albion_members)} nomes, mas a guild tem '
-                               f'{oficial} membros oficialmente' if oficial
-                               else 'não deu pra conferir a contagem oficial da guild')
-                    print(f'[auto_purge] ABORTADO: {len(to_purge)} de {checked} membros seriam '
-                          f'rebaixados de uma vez e {detalhe} — parece falha da API, nao '
-                          f'saida real. Nada foi alterado.')
-                    try:
-                        ch_id = await database.run_db(database.get_config, 'channel_logs')
-                        if ch_id:
-                            ch = discord_guild.get_channel(int(ch_id))
-                            if ch:
-                                await ch.send(
-                                    f'⚠️ **Auto-Purge abortado por segurança:** a API do Albion indicou que '
-                                    f'**{len(to_purge)} de {checked}** membros teriam saído da guild de uma vez, '
-                                    f'e {detalhe}. Isso quase sempre é falha da API, então nenhum cargo foi '
-                                    f'alterado — o próximo ciclo confere de novo.',
-                                    allowed_mentions=SEM_MENCOES)
-                    except Exception:
-                        pass
-                    return
-
-            # Avisa (sem rebaixar) quem tem apelido que nao dá pra conferir. Antes
-            # esses casos eram rebaixados por engano; agora ficam visíveis pra
-            # liderança corrigir o apelido em vez de sumirem em silêncio.
-            if nao_verificaveis:
-                print(f'[auto_purge] {len(nao_verificaveis)} apelido(s) nao verificavel(is) — nada alterado')
-                try:
-                    ch_id = await database.run_db(database.get_config, 'channel_logs')
-                    if ch_id:
-                        ch = discord_guild.get_channel(int(ch_id))
-                        if ch:
-                            lista = ', '.join(m.mention for m, _ in nao_verificaveis[:15])
-                            await ch.send(
-                                f'ℹ️ **Auto-Purge:** não deu pra conferir na API do Albion o apelido de '
-                                f'{lista}. **Nenhum cargo foi alterado.** O apelido precisa ser '
-                                f'`[NM] NomeDaConta` — emoji ou texto extra depois do nome impede a '
-                                f'conferência (nome de conta do Albion não tem emoji nem espaço).',
-                                allowed_mentions=SEM_MENCOES)
-                except Exception:
-                    pass
-
-            # Apelido do Discord diferente do nome no Albion. NAO e' saida da
-            # guild — a pessoa esta la, so escreveu o nome diferente. Antes isso
-            # virava rebaixamento, e como a divergencia e' permanente, a pessoa
-            # caia todo ciclo. Agora vira uma lista de "arrume o apelido", com o
-            # nome certo do lado pra ninguem precisar procurar.
-            if apelidos_divergentes:
-                for m, escrito, real in apelidos_divergentes:
-                    print(f'[auto_purge] apelido divergente: "{escrito}" no Discord '
-                          f'x "{real}" no Albion — cargo MANTIDO')
-                try:
-                    ch_id = await database.run_db(database.get_config, 'channel_logs')
-                    ch = discord_guild.get_channel(int(ch_id)) if ch_id else None
-                    if ch:
-                        quebra = chr(10)
-                        linhas_aviso = quebra.join(
-                            f'• {m.mention} — apelido diz **{escrito}**, na guild e **{real}**'
-                            for m, escrito, real in apelidos_divergentes[:15])
-                        sobra = len(apelidos_divergentes) - 15
-                        rodape = (f'{quebra}_e mais {sobra}_' if sobra > 0 else '')
-                        await ch.send(
-                            'ℹ️ **Apelidos pra arrumar** — estas pessoas ESTÃO na '
-                            'guild, mas o apelido do Discord não bate com o nome do '
-                            'Albion. **Nenhum cargo foi alterado.**'
-                            + quebra + quebra + linhas_aviso + rodape + quebra + quebra
-                            + 'Ajustando o apelido, o auto-purge volta a conferir sozinho.',
-                            allowed_mentions=SEM_MENCOES)
-                except Exception as e:
-                    print(f'[auto_purge] nao consegui avisar sobre apelidos: {e!r}', file=sys.stderr)
-
-            # ── CONFIRMAÇÃO AO VIVO, ANTES DE MEXER EM CARGO ────────────────────
-            # Pedido do Oseias em 06/09: "pode rebaixar, mas deve confirmar se
-            # estamos tendo contato direto com a API".
-            #
-            # A lista que decidiu isto foi buscada lá em cima, no começo do ciclo.
-            # Entre aquela busca e este ponto passaram os strikes, as consultas ao
-            # banco e a montagem dos avisos — e a decisão é irreversível pra quem
-            # está do outro lado: perde cargo e nick. Então antes de aplicar, busca
-            # DE NOVO e confere.
-            #
-            # É o que faltava explicar o ViKiNhO25 e o gomesxpl: os dois batiam
-            # EXATAMENTE com o nome na API e mesmo assim foram rebaixados em 17/08.
-            # A semelhança de apelido não explica esses dois — resposta parcial da
-            # API explica, e é o único caminho que sobrou. Esta segunda busca
-            # fecha essa porta sem precisar provar qual foi.
-            #
-            # Três desfechos, e nenhum deles rebaixa na dúvida:
-            #   API não responde  -> não rebaixa ninguém, tenta no próximo ciclo
-            #   resposta curta    -> idem (mesma trava de sanidade da 1ª busca)
-            #   pessoa reapareceu -> tira da fila e ZERA o strike dela
-            if to_purge:
-                print(f'[auto_purge] confirmando com a API antes de rebaixar '
-                      f'{len(to_purge)} pessoa(s)...')
-                confirmacao = await loop.run_in_executor(
-                    None, self._get_guild_members_albion, guild_id)
-                if confirmacao is None or len(confirmacao) < MIN_MEMBERS_SANITY:
-                    motivo = ('a API não respondeu' if confirmacao is None
-                              else f'a API devolveu só {len(confirmacao)} membro(s)')
-                    print(f'[auto_purge] ABORTADO na confirmacao: {motivo}. '
-                          f'Nenhum cargo alterado — os strikes ficam e o proximo '
-                          f'ciclo tenta de novo.')
-                    try:
-                        ch_id = await database.run_db(database.get_config, 'channel_logs')
-                        ch = discord_guild.get_channel(int(ch_id)) if ch_id else None
-                        if ch:
-                            await ch.send(
-                                f'⚠️ **Auto-Purge não rebaixou ninguém:** ia rebaixar '
-                                f'**{len(to_purge)}** pessoa(s), mas na hora de confirmar '
-                                f'{motivo}. Nada foi alterado — o próximo ciclo confere de novo.',
-                                allowed_mentions=SEM_MENCOES)
-                    except Exception as e:
-                        print(f'[auto_purge] nao consegui avisar sobre a confirmacao: {e!r}', file=sys.stderr)
-                    return
-
-                # Quem reapareceu na segunda busca NÃO sai da fila em silêncio: é
-                # sinal de que a primeira resposta veio incompleta, e isso precisa
-                # ficar registrado pra a gente saber com que frequência acontece.
-                # Confere TODOS os candidatos, como a 1a passada. Antes só o
-                # primeiro (o apelido inteiro, ex. "Fulano 🏹"), que nunca casa
-                # com a API — quem reaparecia era rebaixado mesmo assim (B-07).
-                def reapareceu(m, n):
-                    return any(c.lower() in confirmacao for c in cands_de.get(m.id, [n]))
-                sobreviventes = [(m, n) for m, n in to_purge if reapareceu(m, n)]
-                if sobreviventes:
-                    for m, n in sobreviventes:
-                        print(f'[auto_purge] {n} REAPARECEU na confirmacao — a 1a busca '
-                              f'veio incompleta. Nao rebaixado, strike zerado.')
-                        await database.run_db(database.purge_strike_clear, str(m.id))
-                    nomes = ', '.join(n for _, n in sobreviventes)
-                    to_purge = [(m, n) for m, n in to_purge if not reapareceu(m, n)]
-                    try:
-                        ch_id = await database.run_db(database.get_config, 'channel_logs')
-                        ch = discord_guild.get_channel(int(ch_id)) if ch_id else None
-                        if ch:
-                            await ch.send(
-                                f'ℹ️ **Auto-Purge:** {len(sobreviventes)} pessoa(s) '
-                                f'reapareceram na confirmação e NÃO foram rebaixadas '
-                                f'({nomes}). A primeira consulta à API veio incompleta.',
-                                allowed_mentions=SEM_MENCOES)
-                    except Exception as e:
-                        print(f'[auto_purge] nao consegui avisar sobre reaparecidos: {e!r}', file=sys.stderr)
-
-                if not to_purge:
-                    print('[auto_purge] todos reapareceram na confirmacao — nada a fazer')
-
-            changed = []
-
-            for member, albion_nick in to_purge:
-                # Saiu da guild: remove Membro, adiciona Amigo, troca [NM] por [AMG]
-                try:
-                    await member.remove_roles(membro_role, reason='Auto-purge: saiu da guild no Albion')
-                    await member.add_roles(amigo_role, reason='Auto-purge: saiu da guild no Albion')
-
-                    # Troca [NM] por [AMG] no nick
-                    # O nome limpo (só letras/números, como no Albion) em vez do
-                    # apelido cru: "[AMG] Fulano 🏹" levava o emoji junto.
-                    limpo = next((c for c in reversed(cands_de.get(member.id, []))
-                                  if re.fullmatch(r'[A-Za-z0-9_]+', c)), albion_nick)
-                    new_nick = ('[AMG] ' + limpo)[:32]
-                    try:
-                        await member.edit(nick=new_nick, reason='Auto-purge: saiu da guild')
-                    except discord.Forbidden:
-                        pass
-
-                    changed.append({
-                        'discord': member,
-                        'albion_nick': albion_nick,
-                    })
-                    print(f'[auto_purge] {albion_nick} -> Membro removido, Amigo adicionado, nick [AMG]')
-                except discord.Forbidden:
-                    print(f'[auto_purge] Sem permissao para alterar {member.display_name}')
-                except Exception as e:
-                    print(f'[auto_purge] Erro ao alterar {member.display_name}: {e}', file=sys.stderr)
-
-            if not changed:
-                print(f'[auto_purge] Todos ok ({checked} com [NM] checados)')
-                return
-
-            # Posta aviso
-            ch_id = await database.run_db(database.get_config, 'channel_saidas_membros')
-            if not ch_id:
-                ch_id = await database.run_db(database.get_config, 'channel_logs')
-            if not ch_id:
-                return
-
-            channel = discord_guild.get_channel(int(ch_id))
-            if not channel:
-                return
-
-            embed = discord.Embed(
-                title='Auto-Purge — Cargos atualizados',
-                description=f'**{len(changed)}** membro(s) sairam da guild no Albion Online.\n**Membro** removido, **Amigo** adicionado, nick **[NM] → [AMG]**.',
-                color=cores.OURO
-            )
-
-            for item in changed[:15]:
-                m = item['discord']
-                embed.add_field(
-                    name=item['albion_nick'],
-                    value=f'{m.mention}\n[NM] → [AMG]',
-                    inline=True
-                )
-
-            if len(changed) > 15:
-                embed.add_field(name='...', value=f'E mais {len(changed) - 15}', inline=False)
-
-            embed.set_footer(text='XnoMercy Auto-Purge | Verificação a cada 6h')
-            await channel.send(embed=embed)
-
+            await self._um_ciclo()
         except Exception as e:
             print(f'[auto_purge] Erro: {e}', file=sys.stderr)
+
+    async def _um_ciclo(self):
+        """Lê a lista do Albion, confere cada [NM], confirma quem sumiu e só então mexe em cargo."""
+        guild_id, nomes_albion = await self._ler_lista()
+        if not nomes_albion:
+            return
+        guild = self._get_guild()
+        cargos = self._cargos(guild) if guild else None
+        if not cargos:
+            return
+        membro_role, amigo_role = cargos
+        await self._gravar_vinculos(guild, membro_role, nomes_albion)
+
+        # 1a passada: so DECIDE quem sairia, sem alterar cargo nenhum ainda.
+        gente, ausentes, sem_conferir, divergentes = await self._conferir_apelidos(guild, membro_role, nomes_albion)
+        cands_de = {i: candidatos for i, candidatos, _ in gente}
+
+        # ── CONFIRMAÇÃO AO VIVO, ANTES DE CONTAR A FALTA ────────────────────
+        # Pedido do Oseias em 06/09: "pode rebaixar, mas deve confirmar se
+        # estamos tendo contato direto com a API".
+        #
+        # É o que faltava explicar dois casos de 17/08: as duas pessoas batiam
+        # EXATAMENTE com o nome na API e mesmo assim foram rebaixadas. Resposta
+        # parcial da API explica, e é o único caminho que sobrou. Por isso só
+        # falta quem sumiu das DUAS buscas:
+        #   pessoa reapareceu -> ZERA o strike dela, mesmo que alguma das listas
+        #   esteja pela metade
+        #   API não responde, ou responde pela metade -> ninguém é rebaixado
+        #   neste ciclo (conferido antes de aplicar, em _confirmacao_vale)
+        loop = asyncio.get_event_loop()
+        confirmacao = oficial = None
+        if ausentes:
+            print(f'[auto_purge] {len(ausentes)} de {len(gente)} fora da lista da API '
+                  f'({len(nomes_albion)} nomes). Buscando de novo pra confirmar...')
+            confirmacao = await loop.run_in_executor(None, self._get_guild_members_albion, guild_id)
+            ausentes = await self._tirar_quem_reapareceu(guild, ausentes, cands_de, confirmacao)
+
+        saem = []
+        if ausentes:
+            oficial = await loop.run_in_executor(None, self._get_contagem_oficial, guild_id)
+            saem, motivo = await self._quem_sai(nomes_albion, gente, ausentes, cands_de, oficial)
+            if motivo:
+                await self._avisar_parado(motivo)
+                return
+
+        self._falhas = 0
+        await self._avisar_apelidos(guild, sem_conferir, divergentes)
+        if not saem:
+            print(f'[auto_purge] Todos ok ({len(gente)} com [NM] checados)')
+            return
+        if not await self._confirmacao_vale(guild, len(saem), confirmacao, oficial):
+            return
+
+        mudaram = []
+        for member in saem:
+            if await self._rebaixar(member, cands_de[member.id], membro_role, amigo_role):
+                mudaram.append((member, cands_de[member.id][0]))
+        if mudaram:
+            await self._anunciar_saidas(guild, mudaram)
+
+    async def _ler_lista(self):
+        """(id da guild, {minusculo: nome original} da API). Sem lista que preste, avisa e devolve None nela.
+
+        O `in` funciona no dict (testa a chave), e o original serve pro aviso de apelido
+        divergente dizer o nome como o jogo escreve.
+
+        run_in_executor: requests.get e' SINCRONO. Chamado direto aqui, ele congelava o bot
+        INTEIRO (nenhum comando respondia, ninguem conseguia entrar em slot de evento) por
+        ate 15-20s a cada ciclo — e isso nao e' teorico: o log de producao ja mostrou "Read
+        timed out (read timeout=15)" exatamente aqui."""
+        loop = asyncio.get_event_loop()
+        guild_id = await loop.run_in_executor(None, self._get_albion_guild_id)
+        if not guild_id:
+            await self._avisar_parado('não consegui descobrir o id da guild')
+            return None, None
+        nomes_albion = await loop.run_in_executor(None, self._get_guild_members_albion, guild_id)
+        if nomes_albion is None:
+            await self._avisar_parado('a API do Albion não respondeu')
+            return guild_id, None
+        # Resposta vazia/curta demais = glitch da API, nao guild dissolvida.
+        if len(nomes_albion) < MIN_MEMBERS_SANITY:
+            print(f'[auto_purge] ABORTADO: API devolveu so {len(nomes_albion)} membro(s) — '
+                  f'resposta suspeita, nada foi alterado.')
+            return guild_id, None
+        return guild_id, nomes_albion
+
+    def _cargos(self, guild):
+        """(Membro, Amigo), ou None se um deles não existe no servidor."""
+        membro_role = discord.utils.get(guild.roles, name=ROLE_MEMBRO)
+        amigo_role = discord.utils.get(guild.roles, name=ROLE_AMIGO)
+        if not membro_role:
+            print('[auto_purge] Role Membro nao encontrada')
+            return None
+        if not amigo_role:
+            print(f'[auto_purge] Role {ROLE_AMIGO} nao encontrada — crie no Discord')
+            return None
+        return membro_role, amigo_role
+
+    async def _gravar_vinculos(self, guild, membro_role, nomes_albion):
+        try:
+            novos = await database.run_db(
+                database.vincular_quem_falta,
+                _vinculos_certos(guild.members, membro_role, nomes_albion))
+            if novos:
+                print(f'[auto_purge] {novos} vínculo(s) Discord -> personagem gravado(s)')
+        except Exception as e:
+            print(f'[auto_purge] vínculos não gravados: {e!r}', file=sys.stderr)
+
+    async def _conferir_apelidos(self, guild, membro_role, nomes_albion):
+        """Compara cada [NM] com a lista do Albion, sem mexer em cargo.
+
+        Devolve (gente, ausentes, sem conferir, divergentes):
+          gente         [(id, candidatos, confiavel)] de todos os conferidos
+          ausentes      [membro] fora da lista
+          sem conferir  [(membro, apelido)] cujo apelido não dá pra comparar
+          divergentes   [(membro, apelido, nome no Albion)] que estão na guild com outro nome
+
+        run_db: este loop percorre TODOS os membros da guild (99+). Chamada sincrona aqui
+        trava o event loop por ~1 round-trip de banco por membro — vários segundos de bot
+        mudo por ciclo. Mesma familia do congelamento de 15-20s do requests.get."""
+        gente, ausentes, sem_conferir, divergentes = [], [], [], []
+        for member in guild.members:
+            if member.bot or membro_role not in member.roles:
+                continue
+            candidatos, confiavel = self._extract_albion_nick(member)
+            if not candidatos:
+                continue
+
+            gente.append((member.id, candidatos, confiavel))
+            situacao, parecido = _situacao(candidatos, confiavel, nomes_albion)
+            # Quem apareceu, apareceu, mesmo que a lista esteja pela metade.
+            if situacao in ('na guild', 'parecido'):
+                await database.run_db(database.purge_strike_clear, str(member.id))
+            if situacao == 'parecido':
+                divergentes.append((member, candidatos[0], parecido))
+            elif situacao == 'sem conferir':
+                sem_conferir.append((member, candidatos[0]))
+            elif situacao == 'ausente':
+                ausentes.append(member)
+        return gente, ausentes, sem_conferir, divergentes
+
+    async def _tirar_quem_reapareceu(self, guild, ausentes, cands_de, confirmacao):
+        """Os ausentes que também não estão na 2a busca. Quem reapareceu fica com a falta zerada.
+
+        Quem reapareceu NÃO sai da fila em silêncio: é sinal de que a primeira resposta veio
+        incompleta, e isso precisa ficar registrado pra a gente saber com que frequência
+        acontece. Confere TODOS os candidatos, como a 1a passada. Antes só o primeiro (o
+        apelido inteiro, ex. "Fulano 🏹"), que nunca casa com a API — quem reaparecia era
+        rebaixado mesmo assim (B-07)."""
+        reapareceram = [m for m in ausentes
+                        if any(c.lower() in (confirmacao or {}) for c in cands_de[m.id])]
+        if not reapareceram:
+            return ausentes
+        for m in reapareceram:
+            print(f'[auto_purge] {cands_de[m.id][0]} REAPARECEU na confirmacao — a 1a '
+                  f'busca veio incompleta. Nao rebaixado, strike zerado.')
+            await database.run_db(database.purge_strike_clear, str(m.id))
+        nomes = ', '.join(cands_de[m.id][0] for m in reapareceram[:15])
+        if len(reapareceram) > 15:
+            nomes += f' e mais {len(reapareceram) - 15}'
+        await log_channel(guild, f'ℹ️ **Auto-Purge:** {len(reapareceram)} pessoa(s) '
+                                 f'reapareceram na confirmação e NÃO foram rebaixadas '
+                                 f'({nomes}). A primeira consulta à API veio incompleta.')
+        return [m for m in ausentes if m not in reapareceram]
+
+    async def _quem_sai(self, nomes_albion, gente, ausentes, cands_de, oficial):
+        """Conta a falta de cada ausente e decide: ([membros], '') ou ([], motivo de não decidir).
+
+        Só vale se a lista veio inteira, seja 1 pessoa ou 90 (ver _lista_completa). Falta em
+        lista pela metade nem é contada."""
+        faltas = {}
+        if _lista_completa(len(nomes_albion), oficial):
+            # Uma falta só não rebaixa (STRIKES_TO_PURGE): a API às vezes deixa
+            # 1 nome de fora, e isso nenhuma conferência de tamanho pega.
+            for member in ausentes:
+                nome = cands_de[member.id][0]
+                n = await database.run_db(database.purge_strike_add, str(member.id), nome)
+                faltas[member.id] = n
+                if n < STRIKES_TO_PURGE:
+                    print(f'[auto_purge] {nome}: ausente na API '
+                          f'({n}/{STRIKES_TO_PURGE}) — aguardando o proximo ciclo')
+        ids, motivo = decidir_purge(nomes_albion, gente, faltas, oficial)
+        return [m for m in ausentes if m.id in ids], motivo
+
+    async def _avisar_apelidos(self, guild, sem_conferir, divergentes):
+        """Avisa, sem rebaixar, quem tem apelido que atrapalha a conferência.
+
+        Antes esses casos eram rebaixados por engano; agora ficam visíveis pra liderança
+        corrigir o apelido em vez de sumirem em silêncio."""
+        if sem_conferir:
+            print(f'[auto_purge] {len(sem_conferir)} apelido(s) nao verificavel(is) — nada alterado')
+            lista = ', '.join(m.mention for m, _ in sem_conferir[:15])
+            await log_channel(
+                guild,
+                f'ℹ️ **Auto-Purge:** não deu pra conferir na API do Albion o apelido de '
+                f'{lista}. **Nenhum cargo foi alterado.** O apelido precisa ser '
+                f'`[NM] NomeDaConta` — emoji ou texto extra depois do nome impede a '
+                f'conferência (nome de conta do Albion não tem emoji nem espaço).')
+
+        # Apelido do Discord diferente do nome no Albion. NAO e' saida da guild — a pessoa
+        # esta la, so escreveu o nome diferente. Antes isso virava rebaixamento, e como a
+        # divergencia e' permanente, a pessoa caia todo ciclo. Agora vira uma lista de
+        # "arrume o apelido", com o nome certo do lado pra ninguem precisar procurar.
+        if divergentes:
+            for _, escrito, real in divergentes:
+                print(f'[auto_purge] apelido divergente: "{escrito}" no Discord '
+                      f'x "{real}" no Albion — cargo MANTIDO')
+            linhas = '\n'.join(f'• {m.mention} — apelido diz **{escrito}**, na guild e **{real}**'
+                               for m, escrito, real in divergentes[:15])
+            sobra = len(divergentes) - 15
+            await log_channel(
+                guild,
+                'ℹ️ **Apelidos pra arrumar** — estas pessoas ESTÃO na '
+                'guild, mas o apelido do Discord não bate com o nome do '
+                'Albion. **Nenhum cargo foi alterado.**\n\n'
+                + linhas + (f'\n_e mais {sobra}_' if sobra > 0 else '')
+                + '\n\nAjustando o apelido, o auto-purge volta a conferir sozinho.')
+
+    async def _confirmacao_vale(self, guild, quantos, confirmacao, oficial):
+        """A 2a busca veio inteira? A decisão é irreversível pra quem está do outro lado: perde
+        cargo e nick. Com a confirmação sem resposta, ou pela metade, ela não confirma nada."""
+        if (confirmacao is not None and len(confirmacao) >= MIN_MEMBERS_SANITY
+                and _lista_completa(len(confirmacao), oficial)):
+            return True
+        motivo = ('a API não respondeu' if confirmacao is None
+                  else f'a API devolveu só {len(confirmacao)} de {oficial} membros')
+        print(f'[auto_purge] ABORTADO na confirmacao: {motivo}. '
+              f'Nenhum cargo alterado — os strikes ficam e o proximo '
+              f'ciclo tenta de novo.')
+        await log_channel(guild, f'⚠️ **Auto-Purge não rebaixou ninguém:** ia rebaixar '
+                                 f'**{quantos}** pessoa(s), mas na hora de confirmar '
+                                 f'{motivo}. Nada foi alterado e não precisa fazer nada: o próximo ciclo '
+                                 'confere de novo.')
+        return False
+
+    async def _rebaixar(self, member, candidatos, membro_role, amigo_role):
+        """Saiu da guild: remove Membro, adiciona Amigo, troca [NM] por [AMG]. True se mudou."""
+        try:
+            await member.remove_roles(membro_role, reason='Auto-purge: saiu da guild no Albion')
+            await member.add_roles(amigo_role, reason='Auto-purge: saiu da guild no Albion')
+            # O nome limpo (só letras/números, como no Albion) em vez do
+            # apelido cru: "[AMG] Fulano 🏹" levava o emoji junto.
+            limpo = next((c for c in reversed(candidatos) if re.fullmatch(r'[A-Za-z0-9_]+', c)), candidatos[0])
+            try:
+                await member.edit(nick=('[AMG] ' + limpo)[:32], reason='Auto-purge: saiu da guild')
+            except discord.Forbidden:
+                pass   # dono do servidor / cargo acima do bot: os cargos já foram trocados
+        except discord.Forbidden:
+            print(f'[auto_purge] Sem permissao para alterar {member.display_name}')
+            return False
+        except Exception as e:
+            print(f'[auto_purge] Erro ao alterar {member.display_name}: {e}', file=sys.stderr)
+            return False
+        print(f'[auto_purge] {candidatos[0]} -> Membro removido, Amigo adicionado, nick [AMG]')
+        return True
+
+    async def _anunciar_saidas(self, guild, mudaram):
+        """Posta quem perdeu o cargo: [(membro, nome no Albion)]."""
+        ch_id = (await database.run_db(database.get_config, 'channel_saidas_membros')
+                 or await database.run_db(database.get_config, 'channel_logs'))
+        channel = guild.get_channel(int(ch_id)) if ch_id else None
+        if not channel:
+            return
+        embed = discord.Embed(
+            title='Auto-Purge — Cargos atualizados',
+            description=f'**{len(mudaram)}** membro(s) saíram da guild no Albion Online.\n**Membro** removido, **Amigo** adicionado, nick **[NM] → [AMG]**.',
+            color=cores.OURO
+        )
+        for m, nome in mudaram[:15]:
+            embed.add_field(name=nome, value=f'{m.mention}\n[NM] → [AMG]', inline=True)
+        if len(mudaram) > 15:
+            embed.add_field(name='...', value=f'E mais {len(mudaram) - 15}', inline=False)
+        embed.set_footer(text='XnoMercy Auto-Purge | Verificação a cada 6h')
+        await channel.send(embed=embed)
 
     @purge_check_task.before_loop
     async def before_purge(self):
@@ -627,14 +626,14 @@ class AutoPurgeCog(commands.Cog):
         import permissions
         if not permissions.is_financial(interaction.user):
             await interaction.response.send_message(
-                '❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+                permissions.SO_LIDERANCA, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
 
         did = ''.join(ch for ch in discord_id if ch.isdigit())
         if not (17 <= len(did) <= 20):
             await interaction.followup.send(
-                f'❌ `{discord_id}` não parece um Discord ID (esperado 17 a 20 dígitos).',
+                f'❌ `{discord_id}` não parece um Discord ID (são 17 a 20 números). Confira e tente de novo.',
                 ephemeral=True)
             return
 
@@ -650,7 +649,7 @@ class AutoPurgeCog(commands.Cog):
             partes.append(f'Conta criada em **{criado:%d/%m/%Y}** '
                           f'(vem do próprio ID, não do banco).')
         except Exception:
-            pass
+            pass   # número comprido demais para ser um ID: a resposta sai sem a data
 
         # No servidor agora?
         membro = interaction.guild.get_member(int(did))
@@ -663,7 +662,7 @@ class AutoPurgeCog(commands.Cog):
         dados = await database.run_db(database.rastrear_discord_id, did)
         if dados is None:
             await interaction.followup.send(
-                f'{n.join(partes)}{n}{n}❌ Não consegui ler o banco agora.',
+                f'{n.join(partes)}{n}{n}❌ Não consegui ler o banco agora. Tente de novo em alguns minutos.',
                 ephemeral=True)
             return
 
@@ -703,7 +702,7 @@ class AutoPurgeCog(commands.Cog):
         import permissions
         if not permissions.is_financial(interaction.user):
             await interaction.response.send_message(
-                '❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+                permissions.SO_LIDERANCA, ephemeral=True)
             return
 
         # A rota de membros leva 31-34s. Deferir da 15 minutos; sem isso o
@@ -714,7 +713,8 @@ class AutoPurgeCog(commands.Cog):
         guild_id = await loop.run_in_executor(None, self._get_albion_guild_id)
         if not guild_id:
             await interaction.followup.send(
-                '❌ Não descobri o id da guild no Albion.', ephemeral=True)
+                '❌ Não achei a guild no Albion agora (a API pode estar fora). Tente daqui a pouco.',
+                ephemeral=True)
             return
         nomes_albion = await loop.run_in_executor(
             None, self._get_guild_members_albion, guild_id)
@@ -732,12 +732,20 @@ class AutoPurgeCog(commands.Cog):
         amigo_role = discord.utils.get(guild.roles, name=ROLE_AMIGO)
         if not amigo_role:
             await interaction.followup.send(
-                f'❌ Não achei o cargo **{ROLE_AMIGO}** neste servidor.', ephemeral=True)
+                f'❌ Não achei o cargo **{ROLE_AMIGO}** neste servidor. Crie um cargo com esse nome '
+                'exato e tente de novo.', ephemeral=True)
             return
 
-        exatos, parecidos, fora, sem_tag = [], [], [], []
+        vinculos = await database.run_db(database.personagens_vinculados)
+        exatos, a_confirmar, parecidos, fora, sem_tag = [], [], [], [], []
         for m in amigo_role.members:
             if m.bot:
+                continue
+            # O botão devolve o cargo Membro: só vale para quem o registro diz que é
+            # esse personagem. O apelido, qualquer um troca (SEG-12).
+            dele = vinculos.get(str(m.id), '').lower()
+            if dele in nomes_albion:
+                exatos.append((m, nomes_albion[dele]))
                 continue
             candidatos, _ = self._extract_albion_nick(m, prefixo='[AMG]')
             if not candidatos:
@@ -745,7 +753,7 @@ class AutoPurgeCog(commands.Cog):
                 continue
             achou = next((c for c in candidatos if c.lower() in nomes_albion), None)
             if achou:
-                exatos.append((m, nomes_albion[achou.lower()]))
+                a_confirmar.append((m, nomes_albion[achou.lower()]))
                 continue
             perto = _parecido_na_guild(candidatos, nomes_albion, nomes_albion)
             if perto:
@@ -761,6 +769,11 @@ class AutoPurgeCog(commands.Cog):
             partes.append(
                 f'{n}✅ **{len(exatos)} VOLTOU pra guild — devolva Membro e [NM]:**{n}'
                 + n.join(f'• {m.mention} — `{nome}`' for m, nome in exatos[:20]))
+        if a_confirmar:
+            partes.append(
+                f'{n}🔎 **{len(a_confirmar)} com o nome de alguém da guild, mas sem vínculo no '
+                f'registro — confira se é a mesma pessoa e use `/registrar`:**{n}'
+                + n.join(f'• {m.mention} — `{nome}`' for m, nome in a_confirmar[:20]))
         if parecidos:
             # Separado dos exatos de propósito: aqui o apelido NÃO bate, então
             # além do cargo é o nick que precisa de conserto — e é justamente
@@ -772,9 +785,10 @@ class AutoPurgeCog(commands.Cog):
                          for m, esc, real in parecidos[:20]))
         if sem_tag:
             partes.append(
-                f'{n}❔ **{len(sem_tag)} sem `[AMG]` no apelido — não deu pra conferir:**{n}'
+                f'{n}❔ **{len(sem_tag)} sem `[AMG]` no apelido — não deu pra conferir. '
+                f'Ponha `[AMG] NomeDaConta` e rode de novo:**{n}'
                 + n.join(f'• {m.mention}' for m in sem_tag[:10]))
-        if not exatos and not parecidos:
+        if not exatos and not a_confirmar and not parecidos:
             partes.append(f'{n}Ninguém pra corrigir: os {len(fora)} conferíveis '
                           f'realmente não estão na guild.')
         else:
@@ -786,9 +800,8 @@ class AutoPurgeCog(commands.Cog):
             description=cortar(n.join(partes), LIM_DESCRICAO),
             color=cores.OURO)
         from discord_utils import enviar_embed
-        # Botão "corrigir" só pros que batem EXATO com o nome da guild. Os de
-        # apelido parecido continuam à mão: lá o apelido também está errado, e
-        # adivinhar o nick certo pode virar outra pessoa.
+        # Botão "corrigir" só pros que o registro diz quem são. Os outros continuam
+        # à mão: adivinhar pelo apelido pode virar outra pessoa.
         view = None
         membro_role = discord.utils.get(guild.roles, name=ROLE_MEMBRO)
         if exatos and membro_role:
@@ -814,7 +827,8 @@ class CorrigirAmigosView(discord.ui.View):
     @discord.ui.button(label='Corrigir', style=discord.ButtonStyle.success)
     async def corrigir(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.user.id != self.autor_id:
-            await interaction.response.send_message('❌ Só quem rodou o comando pode corrigir.', ephemeral=True)
+            await interaction.response.send_message(
+                '❌ Só quem rodou o comando pode corrigir. Rode `/conferir_amigos` você também.', ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         feitos, erros = [], []
@@ -830,13 +844,14 @@ class CorrigirAmigosView(discord.ui.View):
                     pass   # dono do servidor / cargo acima do bot: cargo já foi
                 feitos.append(nome)
             except Exception as e:
-                erros.append(f'{nome} ({type(e).__name__})')
+                print(f'[conferir_amigos] não corrigi {nome}: {e!r}', file=sys.stderr)
+                erros.append(nome)
         button.disabled = True
-        try:
+        with sem_derrubar('conferir_amigos: desligar o botão'):
             await interaction.edit_original_response(view=self)
-        except Exception:
-            pass
-        msg = f'✅ Corrigidos: {len(feitos)}' + (f' · ❌ falharam: {", ".join(erros)}' if erros else '')
+        msg = f'✅ Corrigidos: {len(feitos)}' + (
+            f' · ❌ falharam: {", ".join(erros)}. Confira se o cargo do bot está acima dos cargos **{ROLE_MEMBRO}** '
+            f'e **{ROLE_AMIGO}** e rode `/conferir_amigos` de novo.' if erros else '')
         print(f'[conferir_amigos] {msg} — por {interaction.user}')
         await interaction.followup.send(msg, ephemeral=True)
 

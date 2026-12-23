@@ -45,15 +45,15 @@ def com_api(get_falso):
     original = albion_register.requests.get
     albion_register.requests.get = get_falso
     try:
-        return albion_register._search_player('Relascbr')
+        return albion_register._search_player('Nevoabr')
     finally:
         albion_register.requests.get = original
 
 
 print('\n-- a API responde e o jogador EXISTE')
 achado = com_api(lambda *a, **k: RespostaFalsa(
-    dados={'players': [{'Name': 'Relascbr', 'GuildName': 'XnoMercy'}]}))
-checar(isinstance(achado, dict) and achado.get('Name') == 'Relascbr',
+    dados={'players': [{'Name': 'Nevoabr', 'GuildName': 'XnoMercy'}]}))
+checar(isinstance(achado, dict) and achado.get('Name') == 'Nevoabr',
        'devolve o dicionario do jogador')
 
 print('\n-- a API responde e o jogador NAO existe')

@@ -130,6 +130,13 @@ def novo():
     estado.update(status='pending', creditado=False)
 
 
+def sem_tecnico(msgs, passo):
+    """UX-9: a resposta e o aviso dizem o que fazer; "network error" fica só no log."""
+    lido = [msgs[-1], alertas[-1]] if msgs and alertas else []
+    checar(lido and all(passo in t and 'network error' not in t for t in lido),
+           f'diz "{passo}", sem o erro técnico ({lido})')
+
+
 print('\n-- o título do evento falha')
 novo()
 msgs, esc = clique(cair=['get_scheduled_event'])
@@ -145,6 +152,7 @@ print('\n-- crédito falha, devolução funciona')
 novo()
 msgs, esc = clique(cair=['save_split_participants'])
 checar(estado['status'] == 'pending' and 'voltou' in msgs[-1], 'volta para pendente e diz isso')
+sem_tecnico(msgs, 'clique em Aprovar de novo')
 
 print('\n-- crédito E devolução falham')
 novo()
@@ -152,6 +160,7 @@ msgs, esc = clique(cair=['save_split_participants', 'revert_pending_split'])
 checar(esc is None, f'a exceção não escapa ({esc!r})')
 checar(msgs and 'voltou' not in msgs[-1] and 'preso' in msgs[-1], f'não diz que voltou ({msgs})')
 checar(alertas and 'preso' in alertas[-1], 'o financeiro é alertado do problema real')
+sem_tecnico(msgs, 'Avise quem cuida do bot')
 
 print('\n-- depósito de evento: crédito E devolução falham')
 novo()
@@ -173,6 +182,7 @@ except Exception as e:
 checar(esc is None and i.followup.msgs and 'voltou' not in i.followup.msgs[-1] and 'preso' in i.followup.msgs[-1],
        f'não diz que voltou ({i.followup.msgs}, {esc!r})')
 checar(alertas and 'preso' in alertas[-1], 'o financeiro é alertado')
+sem_tecnico(i.followup.msgs, 'Avise quem cuida do bot')
 
 print()
 if falhas:

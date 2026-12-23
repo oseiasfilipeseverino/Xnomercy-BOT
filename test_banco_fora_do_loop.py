@@ -36,13 +36,17 @@ IGNORAR = {'database.py', 'acerto_divergencias.py'}   # o próprio módulo; scri
 
 def varrer(arvore):
     """[(linha, funcao_async, chamada)] das consultas diretas ao banco."""
+    # O nome que o arquivo deu ao módulo: o `import database as db` do albion_register
+    # passava batido, com uma consulta direta no log do registro (22/12/2026).
+    banco = {'database'} | {a.asname for n in ast.walk(arvore) if isinstance(n, ast.Import)
+                            for a in n.names if a.name == 'database' and a.asname}
     toca_banco = set()
     for f in ast.walk(arvore):
         if isinstance(f, ast.FunctionDef):
             for n in ast.walk(f):
                 if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                         and n.func.attr != 'run_db'
-                        and (getattr(n.func.value, 'id', None) == 'database'
+                        and (getattr(n.func.value, 'id', None) in banco
                              # conexão própria, fora do pool: o energy_notifications
                              # abria uma assim a cada 15-30s até 24/09
                              or (getattr(n.func.value, 'id', None) == 'pg8000'
@@ -66,7 +70,7 @@ def varrer(arvore):
             if not isinstance(n, ast.Call):
                 continue
             fn = n.func
-            if (isinstance(fn, ast.Attribute) and getattr(fn.value, 'id', None) == 'database'
+            if (isinstance(fn, ast.Attribute) and getattr(fn.value, 'id', None) in banco
                     and fn.attr != 'run_db'):
                 achados.append((n.lineno, f.name, 'database.' + fn.attr))
             elif isinstance(fn, ast.Attribute) and getattr(fn.value, 'id', None) == 'self' \
@@ -116,6 +120,10 @@ conexao_propria = ast.parse(
     '        conn.cursor()\n')
 checar(len(varrer(conexao_propria)) == 1,
        'acusa conexão própria (pg8000.connect) usada via `with _db()` — o caso do energy_notifications')
+apelido = ast.parse('import database as db\n'
+                    'async def _log(guild):\n'
+                    '    return db.get_config("channel_logs")\n')
+checar(len(varrer(apelido)) == 1, 'acusa com o módulo importado por outro nome (`import database as db`)')
 checar(varrer(bom) == [], 'e não acusa quem passa pelo run_db')
 
 if falhas:

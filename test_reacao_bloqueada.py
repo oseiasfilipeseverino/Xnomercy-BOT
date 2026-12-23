@@ -1,6 +1,6 @@
 """Inscrição de quem bloqueou o bot (19/10/2026).
 
-O Golldden digitava o número do slot e nunca aparecia na lista do evento — sempre
+Um membro digitava o número do slot e nunca aparecia na lista do evento — sempre
 ele. Quem bloqueia o bot não pode receber reação: o add_reaction("✅") levantava,
 o on_message parava no meio (inscrito no banco, lista do evento sem atualizar) e,
 sem log do discord.py ligado, o erro sumia. Aqui o fluxo de verdade roda com uma
@@ -33,7 +33,7 @@ class Resp:
 
 
 class Autor:
-    display_name = 'Golldden'
+    display_name = 'Ferrugem'
     id = 111
 
 
@@ -65,7 +65,7 @@ if cog is None:
 
 async def principal():
     m = Msg(bloqueou=True)
-    atualiza = await cog._entrar_no_slot(m, {'id': 815}, 14, '111', 'Golldden')
+    atualiza = await cog._entrar_no_slot(m, {'id': 815}, 14, '111', 'Ferrugem')
     checar(atualiza is True, 'reacao recusada: a inscricao segue e a lista do evento E atualizada')
     checar(m.respostas and '14' in m.respostas[0], f'confirma por escrito no lugar da reacao ({m.respostas})')
 

@@ -1,8 +1,10 @@
 """Roda o acerto_divergencias.py de ponta a ponta contra um Postgres falso.
 
 Nao substitui rodar de verdade — substitui entregar um script que mexe em
-dinheiro sem nunca ter executado. Reproduz as 12 divergencias reais da auditoria
-de 08/08 e passa pelos tres momentos: simulacao, execucao, e segunda execucao.
+dinheiro sem nunca ter executado. Reproduz o formato das 12 divergencias da
+auditoria de 08/08, com nomes e valores inventados: a conta do banco da guild e 11
+pessoas com a mesma diferenca. Passa pelos tres momentos: simulacao, execucao, e
+segunda execucao.
 """
 import sys, io, pathlib
 
@@ -10,20 +12,20 @@ import sys, io, pathlib
 # maquina do Oseias e passaria em silencio em qualquer outra.
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
-# As 12 contas reais, como a auditoria mostrou.
+# As 12 contas, no formato que a auditoria mostrou.
 CONTAS = [
-    ('111', 'Gayzaoviadao',       932000.0, -803889478.0),
-    ('222', 'AndreSuvan',       19442909.0,   18822910.0),
-    ('333', 'Criminouso',       11932918.0,   11312919.0),
-    ('444', 'DrumnKiller',       8589903.0,    7969904.0),
-    ('555', 'BestinhaCR7',       4996435.0,    4376436.0),
-    ('666', 'SennaBR2',          4091599.0,    3471600.0),
-    ('777', 'Leirram27',         1431938.0,     811939.0),
-    ('888', 'Zarpam',            1372670.0,     752671.0),
-    ('999', 'KRDemons',           619999.0,          0.0),
-    ('aaa', 'MateuSedutor',            0.0,    -619999.0),
-    ('bbb', 'SomelierDeMulher',        0.0,    -619999.0),
-    ('ccc', 'welcomeXL',               0.0,    -619999.0),
+    ('111', 'BancoDaGuild',      1000000.0, -500000000.0),
+    ('222', 'Ferrugem',          9000000.0,    8876544.0),
+    ('333', 'Neblina',           7000000.0,    6876544.0),
+    ('444', 'Carambola',         5000000.0,    4876544.0),
+    ('555', 'ReiDoGelo',         4000000.0,    3876544.0),
+    ('666', 'RaioAzul25',        3000000.0,    2876544.0),
+    ('777', 'Caramelo',          2000000.0,    1876544.0),
+    ('888', 'Ventoz',            1500000.0,    1376544.0),
+    ('999', 'SirNevoa',           123456.0,          0.0),
+    ('aaa', 'NuvemZ',                  0.0,    -123456.0),
+    ('bbb', 'Aninhaz',                 0.0,    -123456.0),
+    ('ccc', 'Pipoquin',                0.0,    -123456.0),
     # uma conta que JA fecha, pra provar que ela nao entra no acerto
     ('ddd', 'ContaCerta',        5000000.0,    5000000.0),
     # dizima de split /9 — abaixo da tolerancia, nao e' divergencia
@@ -155,11 +157,11 @@ print(saida)
 checar(b.commits == 0, 'a simulacao NAO escreveu nada')
 checar(len(b.transacoes) == 0, 'nenhuma transacao gravada')
 checar('SIMULACAO' in saida, 'ela se anuncia como simulacao')
-checar('Gayzaoviadao' in saida and 'TESOURARIA' in saida,
+checar('BancoDaGuild' in saida and 'TESOURARIA' in saida,
        'a conta do banco aparece como tesouraria, nao na lista de acerto')
 checar('ContaCerta' not in saida, 'conta que ja fecha nao aparece')
 checar('ContaComDizima' not in saida, 'dizima de /9 nao conta como divergencia')
-checar(saida.count('619.999') >= 11, 'as 11 pessoas aparecem')
+checar(saida.count('+123.456') >= 11, 'as 11 pessoas aparecem')
 
 # ── ATO 2: execucao ──────────────────────────────────────────────────────────
 saida2 = rodar(b, ['--executar'], ['ACERTAR'])
@@ -168,7 +170,7 @@ print(saida2)
 checar(b.commits == 1, f'um commit so (deu {b.commits})')
 checar(len(b.transacoes) == 11,
        f'11 lancamentos, um por pessoa — a tesouraria nao recebeu ({len(b.transacoes)})')
-checar(all(t[1] == 619999.0 for t in b.transacoes),
+checar(all(t[1] == 123456.0 for t in b.transacoes),
        'todos do tamanho exato da diferenca')
 checar(all('111' != t[0] for t in b.transacoes),
        'nenhum lancamento na conta do banco da guild')
@@ -207,10 +209,48 @@ checar(b2.commits == 0 and len(b2.transacoes) == 0,
        'digitar qualquer outra coisa cancela sem escrever')
 checar('cancelado' in saida4, 'e avisa que cancelou')
 
+# ── ATO 5: a rede cai no meio da gravacao ────────────────────────────────────
+# Numa conexao caida o rollback tambem da erro. Ele escondia o primeiro: em vez de
+# "FALHOU, nada foi gravado" saia um traceback, e quem rodou nao sabia se gravou.
+b3 = Banco()
+
+
+class CursorQueCai(FakeCursor):
+    def execute(self, sql, params=None):
+        if sql.startswith('INSERT INTO transactions') and self.b.pendentes:
+            raise OSError('a rede caiu')
+        super().execute(sql, params)
+
+
+class ConnQueCai(FakeConn):
+    def cursor(self):
+        return CursorQueCai(self.b)
+
+    def rollback(self):
+        raise RuntimeError('erro do rollback')
+
+
+FakeConn, conn_boa = ConnQueCai, FakeConn
+velho_err, sys.stderr = sys.stderr, io.StringIO()
+try:
+    rodar(b3, ['--executar'], ['ACERTAR'])
+    fim = 'terminou como se tivesse dado certo'
+except SystemExit as e:
+    fim = e.code
+except Exception as e:
+    fim = repr(e)
+finally:
+    avisou, sys.stderr = sys.stderr.getvalue(), velho_err
+    FakeConn = conn_boa
+print('\n--- ATO 5: a rede cai no segundo lancamento ---')
+checar(fim == 1 and 'nada foi gravado: a rede caiu' in avisou,
+       f'diz que falhou, que nada foi gravado e o motivo verdadeiro ({fim}, {avisou.strip()!r})')
+checar(b3.commits == 0 and len(b3.transacoes) == 0, 'e nada ficou gravado')
+
 print('\n' + '=' * 74)
 if falhas:
     print(f'ENSAIO FALHOU: {len(falhas)}')
     for f in falhas:
         print(f'  - {f}')
     sys.exit(1)
-print('ENSAIO OK — o script faz o que diz, contra dados iguais aos reais')
+print('ENSAIO OK — o script faz o que diz, contra contas no formato das reais')

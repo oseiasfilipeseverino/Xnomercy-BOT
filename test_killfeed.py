@@ -68,14 +68,14 @@ def novo_cog():
 
 async def rodar():
     cog = novo_cog()
-    api['kills'] = [ev(100, 'enikaeli', G, 'Velho', 'x'), ev(101, 'Mateu', G, 'Velho2', 'x')]
+    api['kills'] = [ev(100, 'Neblina', G, 'Alvo1', 'x'), ev(101, 'ReiDoGelo', G, 'Alvo2', 'x')]
     await K.KillFeed.kills.coro(cog)
     checar(enviados == [] and cog.desde == 101, f'1a vez: marca o ponto de partida e nao posta o passado ({len(enviados)})')
 
-    api['kills'] = [ev(103, 'Mateu', G, 'Windzsx', 'x', fama=6480), ev(102, 'enikaeli', G, 'Zoio', 'x', fama=336869),
-                    ev(101, 'Mateu', G, 'Velho2', 'x')]
+    api['kills'] = [ev(103, 'ReiDoGelo', G, 'Alvo4', 'x', fama=6480), ev(102, 'Neblina', G, 'Alvo3', 'x', fama=336869),
+                    ev(101, 'ReiDoGelo', G, 'Alvo2', 'x')]
     await K.KillFeed.kills.coro(cog)
-    checar([e.title for e in enviados] == ['⚔️ enikaeli matou Zoio', '⚔️ Mateu matou Windzsx'],
+    checar([e.title for e in enviados] == ['⚔️ Neblina matou Alvo3', '⚔️ ReiDoGelo matou Alvo4'],
            f'kills novas, da mais antiga pra mais nova ({[e.title for e in enviados]})')
     checar(enviados[0].color == cores.VERDE and enviados[0].fields[0].value == '336.869',
            'kill verde, fama com ponto de milhar')
@@ -89,9 +89,9 @@ async def rodar():
     checar(len(enviados) == 2, f'depois de reiniciar tambem nao repete ({len(enviados)})')
 
     cog2.fila_mortes = ['player1']
-    api['players'] = [ev(104, 'Inimigo', 'y', 'SrAmok', G, fama=90000, arma='T7_MAIN_SWORD')]
+    api['players'] = [ev(104, 'Inimigo', 'y', 'SrCalmo', G, fama=90000, arma='T7_MAIN_SWORD')]
     await K.KillFeed.mortes.coro(cog2)
-    checar(len(enviados) == 3 and enviados[2].title == '💀 SrAmok morreu para Inimigo'
+    checar(len(enviados) == 3 and enviados[2].title == '💀 SrCalmo morreu para Inimigo'
            and enviados[2].color == cores.VERMELHO, f'morte do membro sai vermelha ({enviados[-1].title})')
     checar('T6_MAIN_SPEAR' in (enviados[2].thumbnail.url or ''), 'na morte mostra a arma do nosso membro (quem morreu)')
 

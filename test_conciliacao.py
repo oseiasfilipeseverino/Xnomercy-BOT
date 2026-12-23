@@ -1,8 +1,8 @@
 """A conferencia diaria de saldo x extrato.
 
-Nasceu da auditoria de 08/08/2026, que achou 811.641.467 de prata sem lastro no
-extrato — dinheiro nas contas certas, mas cuja entrada nunca foi lancada. Nada
-percebeu, porque nada olhava.
+Nasceu da auditoria de 08/08/2026, que achou centenas de milhoes de prata sem
+lastro no extrato — dinheiro nas contas certas, mas cuja entrada nunca foi lancada.
+Nada percebeu, porque nada olhava. Nomes e valores daqui sao inventados.
 
 O que este teste protege, em ordem de importancia:
 
@@ -98,8 +98,8 @@ def montar(divergentes, canal=None):
 
 
 HISTORICO = [
-    ('111', 'Gayzaoviadao', 932000.0, -803889478.0, 804821478.0),
-    ('222', 'DrumnKiller', 8589903.0, 7969904.0, 619999.0),
+    ('111', 'BancoDaGuild', 1000000.0, -500000000.0, 501000000.0),
+    ('222', 'Ferrugem', 8000000.0, 7876544.0, 123456.0),
 ]
 
 # ── 1. Primeira execucao: registra sem alarmar ────────────────────────────────
@@ -110,7 +110,7 @@ asyncio.run(cog._conferir())
 checar(not _avisos, 'nao avisa nada na primeira execucao')
 checar(conciliacao.CHAVE_BASE in _config_falso, 'grava a linha de base')
 base = json.loads(_config_falso[conciliacao.CHAVE_BASE])
-checar(base == {'111': 804821478.0, '222': 619999.0},
+checar(base == {'111': 501000000.0, '222': 123456.0},
        'a linha de base guarda as duas divergencias historicas')
 
 # ── 2. Nada mudou: silencio ───────────────────────────────────────────────────
@@ -128,17 +128,17 @@ checar(len(_avisos) == 1, 'avisa quando surge divergencia nova')
 if _avisos:
     d = _avisos[0].description
     checar('Fulano' in d, 'o aviso nomeia a conta nova')
-    checar('Gayzaoviadao' not in d, 'o aviso NAO repete as historicas')
+    checar('BancoDaGuild' not in d, 'o aviso NAO repete as historicas')
     import cores
     checar(_avisos[0].color == cores.OURO,
            f'o aviso sai no ouro do kit; o ambar saiu do bot (ID-1) ({_avisos[0].color})')
 
 # ── 4. Divergencia conhecida que MUDA de valor ────────────────────────────────
 secao('uma divergencia conhecida piora')
-piorou = [('111', 'Gayzaoviadao', 932000.0, -803889478.0, 804821478.0),
-          ('222', 'DrumnKiller', 9589903.0, 7969904.0, 1619999.0)]
+piorou = [('111', 'BancoDaGuild', 1000000.0, -500000000.0, 501000000.0),
+          ('222', 'Ferrugem', 9000000.0, 7876544.0, 1123456.0)]
 cog = montar(piorou)
-_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 501000000.0, '222': 123456.0})
 asyncio.run(cog._conferir())
 checar(len(_avisos) == 1, 'avisa quando uma divergencia conhecida muda de tamanho')
 if _avisos:
@@ -146,27 +146,27 @@ if _avisos:
 
 # ── 5. Fracao de prata nao conta ──────────────────────────────────────────────
 secao('dizima do split dividido por 9 (saldo FLOAT) nao pode virar alerta')
-fracao = [('111', 'Gayzaoviadao', 932000.0, -803889478.0, 804821478.0),
-          ('222', 'DrumnKiller', 8589903.11, 7969904.0, 619999.11)]
+fracao = [('111', 'BancoDaGuild', 1000000.0, -500000000.0, 501000000.0),
+          ('222', 'Ferrugem', 8000000.11, 7876544.0, 123456.11)]
 cog = montar(fracao)
-_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 501000000.0, '222': 123456.0})
 asyncio.run(cog._conferir())
 checar(not _avisos, f'diferenca de 0,11 nao alerta (tolerancia={conciliacao.TOLERANCIA})')
 
 # ── 6. Banco fora do ar ───────────────────────────────────────────────────────
 secao('banco fora do ar')
 cog = montar(None)                      # None = nao consegui ler
-_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0})
+_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 501000000.0})
 asyncio.run(cog._conferir())
 checar(not _avisos, 'nao avisa nada quando nao conseguiu ler')
-checar(json.loads(_config_falso[conciliacao.CHAVE_BASE]) == {'111': 804821478.0},
+checar(json.loads(_config_falso[conciliacao.CHAVE_BASE]) == {'111': 501000000.0},
        'nao apaga a linha de base por causa de falha de leitura')
 
 # ── 7. O aviso falha: a base NAO pode ser gravada ─────────────────────────────
 secao('Discord fora do ar na hora de avisar')
 cog = montar(HISTORICO + [('444', 'Beltrano', 100.0, 0.0, 100.0)],
              canal=CanalFalso(quebrado=True))
-_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 501000000.0, '222': 123456.0})
 try:
     asyncio.run(cog._conferir())
 except Exception:
@@ -179,7 +179,7 @@ checar('444' not in base_depois,
 secao('excecao dentro do ciclo')
 cog = montar(HISTORICO + [('555', 'Sicrano', 1.0, 0.0, 1.0)],
              canal=CanalFalso(quebrado=True))
-_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 501000000.0, '222': 123456.0})
 try:
     asyncio.run(conciliacao.ConciliacaoCog.conferir.coro(cog))
     morreu = False
@@ -201,12 +201,12 @@ secao('linha de base ilegivel')
 cog = montar(HISTORICO)
 _config_falso[conciliacao.CHAVE_BASE] = '{quebrado'
 asyncio.run(cog._conferir())
-checar(len(_avisos) == 1 and 'Gayzaoviadao' in _avisos[0].description,
+checar(len(_avisos) == 1 and 'BancoDaGuild' in _avisos[0].description,
        'ilegivel conta como vazia: um alerta a mais, nunca um a menos')
 
 secao('erro de banco ao ler a linha de base')
 cog = montar(HISTORICO + [('777', 'Sumido', 10.0, 0.0, 10.0)])
-_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+_config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 501000000.0, '222': 123456.0})
 _banco_fora.append(1)
 try:
     asyncio.run(cog._conferir())
@@ -222,7 +222,7 @@ for nome, preparar in (('sem channel_logs configurado', lambda: _config_falso.up
                        ('canal de logs apagado', lambda: setattr(config, 'get_home_guild', lambda _b: GuildFalsa(None))),
                        ('servidor nao encontrado', lambda: setattr(config, 'get_home_guild', lambda _b: None))):
     cog = montar(HISTORICO + [('888', 'Escondido', 10.0, 0.0, 10.0)])
-    _config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 804821478.0, '222': 619999.0})
+    _config_falso[conciliacao.CHAVE_BASE] = json.dumps({'111': 501000000.0, '222': 123456.0})
     preparar()
     try:
         asyncio.run(cog._conferir())

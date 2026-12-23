@@ -15,8 +15,8 @@ from discord.ext import commands, tasks
 from datetime import datetime, timezone, timedelta
 
 import database
-from discord_utils import (SEM_MENCOES, mencoes_do_ping, cortar, add_lista,
-                           so_para_quem_pediu, LIM_TITULO, LIM_DESCRICAO, LIM_CAMPO)
+from discord_utils import (SEM_MENCOES, mencoes_do_ping, cortar, add_lista, sem_derrubar,
+                           so_para_quem_pediu, DM_FECHADA, LIM_TITULO, LIM_DESCRICAO, LIM_CAMPO)
 from permissions import can_manage_events
 import config
 import emojis_armas
@@ -69,7 +69,8 @@ def build_embed(event, assignments, emojis=None):
         dt = datetime.fromisoformat(event["scheduled_time"])
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=BRT)
-        time_str = dt.astimezone(BRT).strftime("%d/%m/%Y as %H:%M BRT")
+        dt = dt.astimezone(BRT)
+        time_str = f"{dt:%d/%m/%Y} às {dt:%H:%M} BRT"
     except Exception as e:
         print(f'[hora do evento] {e!r}', file=sys.stderr)
         time_str = str(event["scheduled_time"])
@@ -85,7 +86,7 @@ def build_embed(event, assignments, emojis=None):
         # INTEIRO e o evento nunca aparecia pra guild se inscrever.
         embed.description = cortar("📍 " + event["description"], LIM_DESCRICAO)
 
-    embed.add_field(name="Horario", value=time_str, inline=True)
+    embed.add_field(name="Horário", value=time_str, inline=True)
     embed.add_field(name="Slots", value=str(filled) + "/" + str(total), inline=True)
     embed.add_field(name="\u200b", value="\u200b", inline=True)
     # As instrucoes saem daqui de proposito — ficam so na 1a mensagem do topico
@@ -141,7 +142,9 @@ class ScheduledEventsCog(commands.Cog):
         self._paineis_sumidos = set()   # ver _update_embed
         self._pings_saidos = {}          # evento -> quantas vezes o ping saiu, ver _post_event
         self._travas_painel = {}         # evento -> asyncio.Lock, ver _update_embed
+        self._redesenho_na_fila = set()  # evento com alguem esperando a trava, idem
         self._paineis_conferidos = False # ver _conferir_paineis_depois_do_deploy
+        self._datas_ilegiveis = set()    # evento já anotado no log, ver notification_task
         self.post_pending_task.start()
         self.notification_task.start()
         self.reopen_pending_task.start()
@@ -190,7 +193,8 @@ class ScheduledEventsCog(commands.Cog):
             return
 
         if not event:
-            await so_para_quem_pediu(interaction, '❌ Este tópico não pertence a nenhum evento.')
+            await so_para_quem_pediu(interaction, '❌ Este tópico não é de nenhum evento. '
+                                                  'Use o comando no tópico criado junto com o evento.')
             return
 
         try:
@@ -225,7 +229,7 @@ class ScheduledEventsCog(commands.Cog):
         # inteiro — com 70 slots as duas listas juntas passavam disso. O
         # compartilhado divide o orcamento e corta avisando se nao couber.
         add_lista(embed, '✅ Fecharam (' + str(len(fechados)) + ')', fechados,
-                  vazio='_Ninguem fechou ainda._', orcamento=2600)
+                  vazio='_Ninguém fechou ainda._', orcamento=2600)
         add_lista(embed, '⬜ Em aberto (' + str(len(vazios)) + ')', vazios,
                   vazio='_Todos os slots fechados!_', orcamento=5000)
 
@@ -452,7 +456,8 @@ class ScheduledEventsCog(commands.Cog):
                 dt = datetime.fromisoformat(event["scheduled_time"])
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=BRT)
-                time_str = dt.astimezone(BRT).strftime("%d/%m/%Y as %H:%M BRT")
+                dt = dt.astimezone(BRT)
+                time_str = f"{dt:%d/%m/%Y} às {dt:%H:%M} BRT"
             except Exception as e:
                 print(f'[hora do evento] {e!r}', file=sys.stderr)
                 time_str = str(event["scheduled_time"])
@@ -475,7 +480,11 @@ class ScheduledEventsCog(commands.Cog):
             if self._pings_saidos.get(event["id"], 0) >= MAX_PINGS_POST:
                 ping_str, ping_type = "", "none"
 
-            content = (ping_str + " " + event["title"] + " -- " + time_str).strip()
+            # Menção escrita no título vira texto: o allowed_mentions abaixo libera o
+            # TIPO de ping, e num evento com ping de cargo o <@&outro cargo> do título
+            # pingava também (SEG-17, revisão de 12/2026).
+            titulo = discord.utils.escape_mentions(event["title"])
+            content = (ping_str + " " + titulo + " -- " + time_str).strip()
 
             # Envia a mensagem no canal (único ping). O allowed_mentions libera só
             # o que quem criou o evento escolheu no ping_type — sem ele, um
@@ -527,7 +536,7 @@ class ScheduledEventsCog(commands.Cog):
         antigo dele (revisão de 29/10, B-20)."""
         event_id = event["id"]
         try:
-            organiza = (str(event.get("created_by", "")) == autor.display_name
+            organiza = (str(event.get("created_by", "")) == autor.name
                         or (hasattr(autor, "roles") and can_manage_events(autor)))
         except Exception as e:
             print("[reopen] permissao de " + str(autor.id) + ": " + repr(e), file=sys.stderr)
@@ -551,7 +560,7 @@ class ScheduledEventsCog(commands.Cog):
         Quem BLOQUEOU o bot não pode receber reação (o Discord recusa). Antes a
         exceção interrompia o on_message no meio: a pessoa ficava inscrita no
         banco, mas a lista do evento não era atualizada e o slot aparecia
-        "Vazio" — sempre com o mesmo player (Golldden, 19/10/2026). E como o
+        "Vazio" — sempre com o mesmo player (19/10/2026). E como o
         discord.py não tinha log ligado, o erro nem aparecia.
         """
         try:
@@ -584,12 +593,7 @@ class ScheduledEventsCog(commands.Cog):
             else:
                 texto = ("Você já está no slot **" + str(current) + "**. Digite **-"
                          + str(current) + "** para sair primeiro.")
-            reply = await message.reply(texto, mention_author=False)
-            await asyncio.sleep(8)
-            try: await reply.delete()
-            except Exception: pass
-            try: await message.delete()
-            except Exception: pass
+            await self._responder_e_limpar(message, texto, 8)
             return False
         elif result == "erro":
             # falha de banco NAO pode virar "ocupado" — o jogador ficaria
@@ -600,19 +604,17 @@ class ScheduledEventsCog(commands.Cog):
             )
             return False
         else:
-            reply = await message.reply("Slot **" + str(abs_num) + "** já está ocupado!", mention_author=False)
-            await asyncio.sleep(6)
-            try: await reply.delete()
-            except Exception: pass
-            try: await message.delete()
-            except Exception: pass
+            await self._responder_e_limpar(message, f"Slot **{abs_num}** já está ocupado!")
             return False
         return True
 
     async def _sair_do_slot(self, message, event, abs_num, discord_id,
                             alvo_mencionado):
         """Tira alguem do slot. True se o embed precisa ser atualizado."""
-        organiza = (str(event.get("created_by", "")) == message.author.display_name
+        # O site grava em created_by o nome de usuário do Discord, que é único. Com o
+        # apelido (display_name), bastava trocar o seu pelo nome de quem criou o
+        # evento pra tirar qualquer um (SEG-12, revisão de dezembro).
+        organiza = (str(event.get("created_by", "")) == message.author.name
                     or can_manage_events(message.author))
 
         if alvo_mencionado and not organiza:
@@ -703,8 +705,8 @@ class ScheduledEventsCog(commands.Cog):
             except ValueError:
                 return
 
-        # Com o autor: em 02/11 o "-12" do evento 874 tirou o Criminouso e o log
-        # nao dizia quem tinha digitado (a mensagem e' apagada depois).
+        # Com o autor: em 02/11 um "-12" tirou uma pessoa da vaga e o log nao
+        # dizia quem tinha digitado (a mensagem e' apagada depois).
         print("[slots] Thread " + str(message.channel.id) + " num=" + str(num)
               + " por " + message.author.display_name + " (" + str(message.author.id) + ")")
 
@@ -721,15 +723,9 @@ class ScheduledEventsCog(commands.Cog):
             # saber que o número dela NÃO foi registrado, senão ela acha que
             # fechou o slot e ninguém percebe até a hora do evento.
             print("[slots] ERRO DB: " + repr(db_err), file=sys.stderr)
-            try:
-                reply = await message.reply(
-                    "⚠️ Falha ao registrar seu slot agora. **Digite o número de novo.**",
-                    mention_author=False)
-                await asyncio.sleep(10)
-                try: await reply.delete()
-                except Exception: pass
-            except Exception:
-                pass
+            await self._responder_e_limpar(
+                message, "⚠️ Falha ao registrar seu slot agora. **Digite o número de novo.**",
+                10, so_a_resposta=True)
             return
 
         if not event:
@@ -750,14 +746,10 @@ class ScheduledEventsCog(commands.Cog):
 
             print("[slots] Evento " + str(encerrado["id"]) + " ENCERRADO (status="
                   + str(encerrado.get("status")) + ") — inscricao recusada")
-            reply = await message.reply(
-                "🔒 As inscrições de **" + str(encerrado.get("title", "evento"))
+            await self._responder_e_limpar(
+                message, "🔒 As inscrições de **" + str(encerrado.get("title", "evento"))
                 + "** já foram encerradas, seu número não foi registrado.",
-                mention_author=False
-            )
-            await asyncio.sleep(10)
-            try: await reply.delete()
-            except Exception: pass
+                10, so_a_resposta=True)
             return
 
         print("[slots] Evento OK id=" + str(event["id"]))
@@ -766,12 +758,7 @@ class ScheduledEventsCog(commands.Cog):
         abs_num = abs(num)
 
         if abs_num < 1 or abs_num > len(slots):
-            reply = await message.reply("Slot inválido. Escolha entre 1 e " + str(len(slots)) + ".", mention_author=False)
-            await asyncio.sleep(6)
-            try: await reply.delete()
-            except Exception: pass
-            try: await message.delete()
-            except Exception: pass
+            await self._responder_e_limpar(message, f"Slot inválido. Escolha entre 1 e {len(slots)}.")
             return
 
         discord_id = str(message.author.id)
@@ -788,8 +775,8 @@ class ScheduledEventsCog(commands.Cog):
 
         await self._update_embed(event["id"])
 
-    async def _responder_e_limpar(self, message, texto, segundos=6):
-        """Responde no topico e apaga os dois depois, pra nao poluir.
+    async def _responder_e_limpar(self, message, texto, segundos=6, so_a_resposta=False):
+        """Responde no topico e apaga os dois depois (ou so a resposta), pra nao poluir.
 
         O topico de evento e' so numeros — aviso que fica pra sempre atrapalha
         quem esta lendo a composicao. Falhar ao apagar nao pode derrubar nada:
@@ -801,19 +788,27 @@ class ScheduledEventsCog(commands.Cog):
             print(f'[slots] nao consegui responder: {e!r}', file=sys.stderr)
             return
         await asyncio.sleep(segundos)
-        for alvo in (reply, message):
-            try:
+        for alvo in (reply,) if so_a_resposta else (reply, message):
+            with sem_derrubar('slots: apagar mensagem', discord.NotFound):
                 await alvo.delete()
-            except Exception:
-                pass
 
     async def _update_embed(self, event_id):
         # Uma atualizacao por vez em cada evento, lendo o banco SO' quando chega a
-        # vez. Em 15/10 (evento 801) o "-5" e o "5" do Golldden vieram em
+        # vez. Em 15/10 (evento 801) o "-5" e o "5" da mesma pessoa vieram em
         # segundos: a atualizacao do "-5" leu a vaga vazia, demorou no Discord e
-        # editou DEPOIS da do "5" - o painel ficou "Vazio" com ele inscrito.
+        # editou DEPOIS da do "5" - o painel ficou "Vazio" com ela inscrita.
+        #
+        # Quem encontra um pedido ja' na fila sai: ele ainda vai ler o banco, entao
+        # leva esta mudanca junto. Sem isso, 30 inscricoes em 10 s davam 30 edicoes,
+        # o Discord segurava e o painel so' ficava certo 17 s depois da ultima
+        # (PERF-02, 12/2026). A marca sai ANTES da leitura: quem chegar depois dela
+        # entra na fila de novo.
+        if event_id in self._redesenho_na_fila:
+            return
+        self._redesenho_na_fila.add(event_id)
         trava = self._travas_painel.setdefault(event_id, asyncio.Lock())
         async with trava:
+            self._redesenho_na_fila.discard(event_id)
             await self._update_embed_agora(event_id)
 
     async def _update_embed_agora(self, event_id):
@@ -862,7 +857,12 @@ class ScheduledEventsCog(commands.Cog):
                     dt = datetime.fromisoformat(event["scheduled_time"])
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=BRT)
-                except Exception:
+                except Exception as e:
+                    if event["id"] not in self._datas_ilegiveis:   # uma vez: a volta é de minuto em minuto
+                        self._datas_ilegiveis.add(event["id"])
+                        print(f'[scheduled_events] evento {event["id"]}: não entendi a data '
+                              f'{event.get("scheduled_time")!r}, então não aviso nem encerro sozinho ({e!r})',
+                              file=sys.stderr)
                     continue
 
                 diff = (dt - now).total_seconds() / 60
@@ -940,12 +940,10 @@ class ScheduledEventsCog(commands.Cog):
 
             dm_count = 0
             for assignment in assignments:
-                try:
+                with sem_derrubar('aviso do evento: DM', *DM_FECHADA):
                     user = await self.bot.fetch_user(int(assignment["discord_id"]))
                     await user.send(embed=embed)
                     dm_count += 1
-                except Exception:
-                    pass
 
             print("[scheduled_events] DMs enviados: " + str(dm_count) + " players | evento " + str(event["id"]))
 
@@ -992,7 +990,7 @@ class ScheduledEventsCog(commands.Cog):
         Num deploy o Railway liga o bot novo antes de desligar o antigo: por uns
         segundos os DOIS respondem no Discord. Em 15/10 (evento 801) o "-5" caiu
         no antigo e o "5" no novo; a edicao atrasada do antigo passou por cima e
-        o painel ficou "Vazio" com o Golldden inscrito. A trava do _update_embed
+        o painel ficou "Vazio" com a pessoa inscrita. A trava do _update_embed
         nao alcanca outro processo; isto corrige qualquer painel que tenha ficado
         velho nessa janela.
         """

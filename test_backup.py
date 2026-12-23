@@ -28,78 +28,191 @@ def checar(cond, label):
     print(f'  {"ok  " if cond else "FALHA"}  {label}')
 
 
+import discord
+
 import backup as B
 import database
+import permissions
 
 # ── Parte 1: o cog ───────────────────────────────────────────────────────────
 print('\n-- o cog')
-TODOS = types.SimpleNamespace(name='@everyone')
-CARGOS = {n: types.SimpleNamespace(name=n) for n in ('Membro', 'Amigo', 'Forasteiro', 'Lider')}
+# Servidor, cargos e canal do próprio discord.py: a conta de quem enxerga o canal é a
+# de verdade (permissão do cargo, do @everyone e do canal). No servidor todo mundo vê
+# os canais; o canal da cópia é que fecha.
+VER, ADMIN = 1 << 10, 1 << 3
+CARGOS = {'@everyone': (VER, None), 'Membro': (0, None), 'Amigo': (0, None), 'Forasteiro': (0, None),
+          'Recrutador': (0, None), 'Puxador de Conteúdo': (0, None), 'Cargo Novo': (0, None),
+          'Impulsionador': (0, {'premium_subscriber': None}),      # quem dá boost no servidor
+          'Líder': (0, None), 'Vice Líder': (0, None), 'Officer': (0, None), 'Sub Officer': (0, None),
+          'Staff': (0, None), 'Tesoureiro': (0, None),             # Tesoureiro: tem a permissão Financeiro
+          'Dono': (ADMIN, None), 'KOBRA': (0, {'bot_id': '99'})}
+STAFF = {'Líder', 'Vice Líder', 'Officer', 'Sub Officer', 'Staff'}
 
 
-class Canal:
-    def __init__(self, nome, quem_ve):
-        self.name, self.mention, self._ve = nome, f'#{nome}', set(quem_ve)
-        self.enviados = []
-
-    def permissions_for(self, cargo):
-        return types.SimpleNamespace(view_channel=cargo.name in self._ve)
+class Canal(discord.TextChannel):
+    """Canal de verdade; só o envio é anotado em vez de ir ao Discord."""
 
     async def send(self, texto=None, file=None, **kw):
         self.enviados.append((texto, file))
+
+
+def servidor(nome_do_canal, quem_ve, cargos=CARGOS, canal_id=77):
+    """(servidor, canal): o canal fecha para o @everyone e abre para quem_ve."""
+    estado = types.SimpleNamespace(self_id=99, shard_count=None, cache_guild_expressions=False,
+                                   member_cache_flags=discord.MemberCacheFlags.none())
+    guild = discord.Guild(state=estado, data={'id': '1', 'name': 'Servidor de teste', 'owner_id': '9000', 'roles': [
+        {'id': str(i), 'name': nome, 'position': i, 'permissions': str(permissoes), 'color': 0, 'hoist': False,
+         'managed': bool(tags), 'mentionable': False, **({'tags': tags} if tags else {})}
+        for i, (nome, (permissoes, tags)) in enumerate(cargos.items(), start=1)]})
+    ids = {r.name: str(r.id) for r in guild.roles}
+    fecha = [] if '@everyone' in quem_ve else [{'id': '1', 'type': 0, 'allow': '0', 'deny': str(VER)}]
+    canal = Canal(state=estado, guild=guild, data={
+        'id': str(canal_id), 'type': 0, 'name': nome_do_canal, 'position': 0, 'permission_overwrites': fecha + [
+            {'id': ids[n], 'type': 0, 'allow': str(VER), 'deny': '0'} for n in quem_ve if n != '@everyone']})
+    canal.enviados = []
+    guild._add_channel(canal)
+    return guild, canal
 
 
 alertas = []
 
 
 async def alerta_falso(guild, titulo, detalhe):
-    alertas.append(titulo)
+    alertas.append((titulo, detalhe))
 
 B.alertar_financeiro = alerta_falso
 
 
-def rodar(canal, resumo=None):
-    guild = types.SimpleNamespace(default_role=TODOS, roles=list(CARGOS.values()),
-                                  get_channel=lambda cid: canal)
+def rodar(guild, resumo=None, configurado=None):
     resumo = resumo or {'linhas': {'players': 213, 'transactions': 2050}, 'saldo_total': 1500000.0, 'bytes': 4096}
+    configurado = configurado or {'channel_financeiro': '77'}
 
     async def run_db(fn, *a, **kw):
         if fn is B.gerar_backup:
             return b'\x1f\x8bconteudo', resumo
-        return {'channel_backup': None, 'channel_financeiro': '77'}.get(a[0])
-    orig = database.run_db
+        return configurado.get(a[0])
+    orig = database.run_db, database.get_permission_roles
     database.run_db = run_db
+    database.get_permission_roles = lambda p: ['Líder', 'Vice Líder', 'Tesoureiro']
+    permissions.invalidar()
     try:
         cog = B.BackupCog.__new__(B.BackupCog)
         return asyncio.run(cog.fazer_backup(guild))
     finally:
-        database.run_db = orig
+        database.run_db, database.get_permission_roles = orig
+        permissions.invalidar()
 
 
-fin = Canal('financeiro', {'Lider'})
-ok, texto = rodar(fin)
+guild, fin = servidor('financeiro', {'Líder', 'KOBRA'})
+ok, texto = rodar(guild)
 checar(ok and len(fin.enviados) == 1, f'canal privado: posta ({texto})')
 msg, arq = fin.enviados[0] if fin.enviados else ('', None)
 checar(arq is not None and arq.filename.startswith('xnomercy-backup-') and arq.filename.endswith('.json.gz'),
        f'com o arquivo .json.gz ({getattr(arq, "filename", None)})')
-checar('213 jogadores' in msg and '1,500,000 prata' in msg, 'e o resumo (jogadores e saldo total) na mensagem')
+checar('213 players' in msg and '1,500,000 prata' in msg, 'e o resumo (players e saldo total) na mensagem')
 
 for quem in ('@everyone', 'Membro', 'Amigo', 'Forasteiro'):
-    aberto = Canal('logs', {quem, 'Lider'})
+    guild, aberto = servidor('logs', {quem, 'Líder'})
     alertas.clear()
-    ok, texto = rodar(aberto)
+    ok, texto = rodar(guild)
     checar(not ok and aberto.enviados == [] and alertas,
            f'canal visivel pra {quem}: NAO posta e avisa a lideranca')
 
-fin2 = Canal('financeiro', {'Lider'})
-rodar(fin2, {'linhas': {'players': 1, 'regear_pedidos': 481, 'advertencias': 12},
-             'saldo_total': 0.0, 'bytes': 10, 'sem_copia': ['tabela_nova']})
+# SEG-19: a lista era só a dos três proibidos, e qualquer cargo com outro nome passava.
+print('\n-- só a staff pode enxergar o canal da cópia')
+guild, todos_ok = servidor('financeiro', STAFF | {'Tesoureiro', 'KOBRA'})
+ok, texto = rodar(guild)
+checar(ok and todos_ok.enviados, f'staff, quem tem a permissão Financeiro, bot e administrador podem ver ({texto})')
+for quem in ('Cargo Novo', 'Impulsionador', 'Recrutador', 'Puxador de Conteúdo'):
+    guild, aberto = servidor('financeiro', STAFF | {quem})
+    alertas.clear()
+    ok, texto = rodar(guild)
+    checar(not ok and aberto.enviados == [] and quem in texto and alertas and quem in alertas[0][1],
+           f'{quem} vê o canal: não posta, e diz qual cargo é ({texto!r})')
+checar('/configurar_canal' in texto and '/configurar_canal' in alertas[0][1], 'e diz o que fazer, com um comando que existe')
+guild, aberto = servidor('financeiro', {'Líder'}, {**CARGOS, 'Membro': (ADMIN, None)})
+ok, texto = rodar(guild)
+checar(not ok and aberto.enviados == [], f'Membro com permissão de administrador continua recusado ({texto!r})')
+muitos = {f'Cargo com um nome bem comprido {i:03d}': (0, None) for i in range(200)}
+guild, aberto = servidor('financeiro', set(muitos), {**CARGOS, **muitos})
+alertas.clear()
+ok, texto = rodar(guild)
+checar(not ok and len(texto) < 1000 and len(alertas[0][1]) < 1500, f'com muitos cargos, a resposta ainda cabe ({len(texto)} letras)')
+
+# O aviso mandava configurar o channel_backup, e nenhum comando fazia isso.
+import welcome
+funcoes =[c.value for c in welcome.WelcomeCog.configurar_canal._params['funcao'].choices]
+checar('channel_backup' in funcoes, f'/configurar_canal tem a cópia do banco na lista ({funcoes})')
+gravado, dito = {}, []
+
+
+async def gravar(fn, *a):
+    gravado.update({a[0]: a[1]})
+
+
+async def dizer(texto=None, **k):
+    dito.append(texto)
+
+
+async def adiar(**k):
+    pass
+interacao = types.SimpleNamespace(user=None, response=types.SimpleNamespace(defer=adiar, send_message=dizer),
+                                  followup=types.SimpleNamespace(send=dizer))
+guild, separado = servidor('copia-do-banco', {'Líder'}, canal_id=88)
+orig = database.run_db, welcome.is_financial
+database.run_db, welcome.is_financial = gravar, lambda m: True
+try:
+    asyncio.run(welcome.WelcomeCog.configurar_canal.callback(
+        welcome.WelcomeCog.__new__(welcome.WelcomeCog), interacao, 'channel_backup', separado))
+except Exception as e:
+    print(f'  (o comando quebrou: {e!r})')
+finally:
+    database.run_db, welcome.is_financial = orig
+checar(gravado == {'channel_backup': '88'} and dito and 'Cópia do banco' in dito[0], f'e grava o canal escolhido ({gravado}, {dito})')
+ok, texto = rodar(guild, configurado={'channel_financeiro': '77', **gravado})
+checar(ok and separado.enviados, f'daí em diante a cópia vai para ele ({texto})')
+
+guild, fin2 = servidor('financeiro', {'Líder'})
+rodar(guild, {'linhas': {'players': 1, 'regear_pedidos': 481, 'advertencias': 12},
+              'saldo_total': 0.0, 'bytes': 10, 'sem_copia': ['tabela_nova']})
 msg2 = fin2.enviados[0][0] if fin2.enviados else ''
 checar('481 pedidos de regear' in msg2 and '12 advertências' in msg2,
        'a mensagem conta os pedidos de regear e as advertências')
 checar('⚠️' in msg2 and 'tabela_nova' in msg2,
        f'tabela que nao esta em nenhuma lista aparece na mensagem ({msg2[-160:]!r})')
 checar('⚠️' not in msg, 'sem tabela nova, sem aviso')
+
+# UX-9: a falha mostrava o erro técnico, em inglês, no /backup_agora e no #financeiro.
+print('\n-- a cópia falha: o que fazer para a pessoa, o erro técnico no log')
+import contextlib
+import io
+
+
+async def quebra(self, guild):
+    raise RuntimeError('network error 42')
+
+
+def falhar(usar):
+    """Roda com a cópia falhando. Devolve (o que alguém leu, o que foi para o log de erros)."""
+    dito.clear()
+    alertas.clear()
+    orig = B.BackupCog.fazer_backup, B.is_financial, B.BackupCog._get_guild
+    B.BackupCog.fazer_backup, B.is_financial, B.BackupCog._get_guild = quebra, lambda m: True, lambda self: guild
+    try:
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            asyncio.run(usar(B.BackupCog.__new__(B.BackupCog)))
+    finally:
+        B.BackupCog.fazer_backup, B.is_financial, B.BackupCog._get_guild = orig
+    return ' '.join(dito + [d for _, d in alertas]), log.getvalue()
+
+
+interacao.guild = guild
+for onde, usar in (('/backup_agora', lambda cog: B.BackupCog.backup_agora.callback(cog, interacao)),
+                   ('cópia diária', lambda cog: B.BackupCog.backup_diario.coro(cog))):
+    lido, log = falhar(usar)
+    checar('de novo' in lido and 'avise quem cuida do bot' in lido and 'network error' not in lido,
+           f'{onde}: diz o que fazer, sem o erro técnico ({lido!r})')
+    checar('network error 42' in log, f'{onde}: o erro técnico sai no log de erros ({log!r})')
 
 # BUG-E1 (revisao de dezembro): a lista fixa deixava de fora regear, advertencias
 # e a fila de registro. Toda tabela que o codigo cria tem que estar numa das listas.

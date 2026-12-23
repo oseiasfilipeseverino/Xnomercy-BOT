@@ -23,6 +23,7 @@ secrets.json
 auditoria*.txt
 auditoria*.log
 diag_*.txt
+percurso*.txt
 *.dump
 *.sql.gz
 

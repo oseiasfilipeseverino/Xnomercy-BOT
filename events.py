@@ -11,11 +11,12 @@ from discord import app_commands
 from discord.ext import commands
 
 import database
-from permissions import can_manage_events, is_member, is_financial, has_permission
-from bank import parse_prata   # aceita 1.200.000 / 1200000 / 1,200,000
-from view_utils import LoggedView
-from discord_utils import (log_channel, alertar_financeiro, cortar,
-                           add_lista, so_para_quem_pediu, LIM_TITULO, LIM_DESCRICAO)
+from permissions import (can_manage_events, is_member, is_financial, has_permission,
+                         SO_LIDERANCA, SO_PUXADOR)
+from bank import VALOR_INVALIDO, parse_prata   # aceita 1.200.000 / 1200000 / 1,200,000 / 10m
+from view_utils import JA_RESOLVIDO, LoggedModal, LoggedView
+from discord_utils import (log_channel, alertar_financeiro, cortar, sem_derrubar, mover_de_call,
+                           add_lista, so_para_quem_pediu, DM_FECHADA, LIM_TITULO, LIM_DESCRICAO)
 
 
 def fmt(v: float) -> str:
@@ -41,6 +42,13 @@ async def _get_aguardando(guild):
 MAX_EVENTOS_NO_PAINEL = 10
 
 ERRO_TAXAS ='❌ Não consegui ler as taxas da guild agora. Nada foi enviado — tente de novo.'
+FORA_DO_CANAL = '❌ Este canal não é um canal de evento. Use este comando dentro do canal do evento.'
+SEM_PARTICIPANTES = ('❌ Ninguém está inscrito neste evento. Adicione os participantes com '
+                     '`/atualizar_participacao` e tente de novo.')
+SEM_LIQUIDO = '❌ Com as taxas e o reparo não sobra prata para dividir. Confira o loot total e o reparo.'
+VALORES_RUINS = ('❌ O loot precisa ser maior que zero e o reparo não pode ser negativo. '
+                 'Confira os valores e tente de novo.')
+JA_DEPOSITADO = '❌ Este evento já foi enviado para aprovação. Se precisa mudar algo, fale com a liderança.'
 
 
 async def _taxas():
@@ -81,12 +89,12 @@ def _calc_distribution(participants, net: float) -> dict:
 
 # ── Modal: Criar Evento ────────────────────────────────────────────────────────
 
-class CreateEventModal(discord.ui.Modal, title='Criar Evento'):
+class CreateEventModal(LoggedModal, title='Criar Evento'):
     nome = discord.ui.TextInput(label='Nome do Evento', placeholder='Ex: ZvZ Cristal, HCE T8...', max_length=80)
 
     async def on_submit(self, interaction: discord.Interaction):
         if not can_manage_events(interaction.user):
-            await interaction.response.send_message('❌ Sem permissão para criar eventos.', ephemeral=True)
+            await interaction.response.send_message(SO_PUXADOR, ephemeral=True)
             return
         if not interaction.user.voice or not interaction.user.voice.channel:
             await interaction.response.send_message('❌ Entre em uma **call de voz** antes de criar o evento!', ephemeral=True)
@@ -119,8 +127,7 @@ class CreateEventModal(discord.ui.Modal, title='Criar Evento'):
         await database.run_db(database.add_event_participant, event_id, str(interaction.user.id), interaction.user.display_name, 100.0)
 
         # Move criador para a call
-        try: await interaction.user.move_to(voice_ch)
-        except Exception: pass
+        await mover_de_call(interaction.user, voice_ch, 'criar evento: mover')
 
         # Embed no canal de texto
         embed = _build_event_embed(event_id, title, interaction.user.display_name, [])
@@ -131,10 +138,8 @@ class CreateEventModal(discord.ui.Modal, title='Criar Evento'):
         await _refresh_participar(guild)
         await _log(guild, f'⚔️ **{interaction.user.display_name}** criou o **Evento #{event_id:04d} — {title}** | {text_ch.mention} | {voice_ch.mention}')
         # Envia confirmação via DM para não poluir o canal
-        try:
+        with sem_derrubar('criar evento: DM', *DM_FECHADA):
             await interaction.user.send(f'✅ **Evento #{event_id:04d} — {title}** criado!\n📝 {text_ch.mention}\n🔊 {voice_ch.mention}')
-        except Exception:
-            pass
         await interaction.followup.send(f'✅ Evento criado! Verifique {text_ch.mention}', ephemeral=True)
 
 
@@ -165,7 +170,9 @@ class JoinEventButton(discord.ui.Button):
         await interaction.response.defer(ephemeral=True)
         try:
             if not is_member(interaction.user):
-                await interaction.followup.send('❌ Sem permissão.', ephemeral=True)
+                await interaction.followup.send(
+                    '❌ Só membros da guild entram em evento. Se você é membro, peça para a staff '
+                    'conferir seu cargo.', ephemeral=True)
                 return
             if not interaction.user.voice or not interaction.user.voice.channel:
                 await interaction.followup.send('❌ Entre em uma **call de voz** primeiro!', ephemeral=True)
@@ -173,7 +180,9 @@ class JoinEventButton(discord.ui.Button):
 
             event = await database.run_db(database.get_event, self.event_id)
             if not event or event['status'] != 'active':
-                await interaction.followup.send('❌ Evento não está mais ativo.', ephemeral=True)
+                await interaction.followup.send(
+                    '❌ Este evento não está mais ativo. Escolha outro no painel ou espere o próximo.',
+                    ephemeral=True)
                 return
 
             added = await database.run_db(database.add_event_participant, self.event_id, str(interaction.user.id), interaction.user.display_name)
@@ -187,8 +196,7 @@ class JoinEventButton(discord.ui.Button):
 
             voice_ch = interaction.guild.get_channel(int(self.voice_ch_id)) if self.voice_ch_id else None
             if voice_ch:
-                try: await interaction.user.move_to(voice_ch)
-                except Exception: pass
+                await mover_de_call(interaction.user, voice_ch, 'entrar no evento: mover')
 
             await _update_event_embed(interaction.guild, self.event_id)
             await _log(interaction.guild, f'✅ **{interaction.user.display_name}** entrou no **Evento #{self.event_id:04d}**')
@@ -201,10 +209,12 @@ class JoinEventButton(discord.ui.Button):
             print(f'[JoinEventButton] {e}', file=sys.stderr)
             # Sem o `if not response.is_done()`: depois do defer ele é sempre
             # True, e o aviso de erro nunca saía — a pessoa ficava sem resposta.
-            try:
+            with sem_derrubar('entrar no evento: resposta'):
                 await interaction.followup.send('❌ Erro ao entrar no evento. Tente novamente.', ephemeral=True)
-            except Exception:
-                pass
+
+
+NAO_ATIVO = ('❌ Este evento não está mais ativo. Se falta dividir o loot, use `/depositar_evento` '
+             'no canal dele.')
 
 
 class FinalizeEventButton(discord.ui.Button):
@@ -219,29 +229,31 @@ class FinalizeEventButton(discord.ui.Button):
         try:
             event = await database.run_db(database.get_event, self.event_id)
             if not event or event['status'] != 'active':
-                await interaction.response.send_message('❌ Evento não está mais ativo.', ephemeral=True)
+                await interaction.response.send_message(NAO_ATIVO, ephemeral=True)
                 return
 
             is_creator = str(interaction.user.id) == str(event['creator_id'])
             if not (is_creator or is_staff_up(interaction.user)):
-                await interaction.response.send_message('❌ Apenas **Staff+** ou o **criador** podem finalizar.', ephemeral=True)
+                await interaction.response.send_message(
+                    '❌ Só o **criador** do evento ou a **Staff** (e acima) pode finalizar. Peça para um deles.',
+                    ephemeral=True)
                 return
 
             await interaction.response.defer(ephemeral=True)
-            await _do_finalize(interaction.guild, self.event_id, interaction.user.display_name)
+            if not await _do_finalize(interaction.guild, self.event_id, interaction.user.display_name):
+                await interaction.followup.send(NAO_ATIVO, ephemeral=True)
+                return
             await interaction.followup.send(
                 f'✅ **Evento #{self.event_id:04d}** finalizado!\n'
                 f'Use `/simular_evento` e `/depositar_evento` no canal do evento.', ephemeral=True
             )
         except Exception as e:
             print(f'[FinalizeEventButton] {e}', file=sys.stderr)
-            try:
+            with sem_derrubar('finalizar evento: resposta'):
                 if not interaction.response.is_done():
                     await interaction.response.send_message('❌ Erro ao finalizar o evento. Tente novamente.', ephemeral=True)
                 else:
                     await interaction.followup.send('❌ Erro ao finalizar o evento. Tente novamente.', ephemeral=True)
-            except Exception:
-                pass
 
 
 class ParticipateView(LoggedView):
@@ -264,68 +276,6 @@ class EventManageView(LoggedView):
         super().__init__(timeout=None)
         self.event_id = event_id
     # Sem botões — use /atualizar_participacao para adicionar/remover players
-
-
-class AddPlayerModal(discord.ui.Modal, title='Adicionar Player'):
-    user_id      = discord.ui.TextInput(label='ID do Discord', placeholder='123456789012345678')
-    participacao = discord.ui.TextInput(label='Participação (1-100)', placeholder='100', default='100', max_length=3)
-
-    def __init__(self, event_id):
-        super().__init__()
-        self.event_id = event_id
-
-    async def on_submit(self, interaction: discord.Interaction):
-        # defer antes de tudo: as consultas abaixo passam pelo run_db (nao
-        # travam o bot), mas ainda demoram — e o Discord desiste da interacao
-        # em 3s. Sem isto a pessoa fica no "..." e a resposta nunca chega.
-        # Deferido, todo envio daqui pra frente e' followup.
-        await interaction.response.defer(ephemeral=True)
-        try:
-            member = await interaction.guild.fetch_member(int(self.user_id.value))
-        except Exception as e:
-            print(f'[fetch_member] {e!r}', file=sys.stderr)
-            await interaction.followup.send('❌ Membro não encontrado.', ephemeral=True)
-            return
-
-        try:
-            weight = max(1.0, min(100.0, float(self.participacao.value)))
-        except Exception:
-            weight = 100.0
-
-        added = await database.run_db(database.add_event_participant, self.event_id, str(member.id), member.display_name, weight)
-        if added is None:
-            # Falha real (conexão caiu etc) — distinto de "já existia" (False).
-            # Antes os dois casos eram indistinguíveis e isso tentava um UPDATE
-            # mesmo sem o INSERT ter funcionado por outro motivo.
-            await interaction.followup.send('❌ Erro ao adicionar participante. Tente novamente.', ephemeral=True)
-            return
-        if added is False:
-            await database.run_db(database.set_participant_weight, self.event_id, str(member.id), weight)
-
-        await _update_event_embed(interaction.guild, self.event_id)
-        msg = f'✅ **{member.display_name}** adicionado com **{weight:.0f}%** de participação!'
-        await interaction.followup.send(msg, ephemeral=True)
-
-
-class RemovePlayerModal(discord.ui.Modal, title='Remover Player'):
-    user_id = discord.ui.TextInput(label='ID do Discord', placeholder='123456789012345678')
-
-    def __init__(self, event_id):
-        super().__init__()
-        self.event_id = event_id
-
-    async def on_submit(self, interaction: discord.Interaction):
-        # defer antes de tudo: as consultas abaixo passam pelo run_db (nao
-        # travam o bot), mas ainda demoram — e o Discord desiste da interacao
-        # em 3s. Sem isto a pessoa fica no "..." e a resposta nunca chega.
-        # Deferido, todo envio daqui pra frente e' followup.
-        await interaction.response.defer(ephemeral=True)
-        removed = await database.run_db(database.remove_event_participant, self.event_id, self.user_id.value)
-        if removed:
-            await _update_event_embed(interaction.guild, self.event_id)
-            await interaction.followup.send('✅ Player removido!', ephemeral=True)
-        else:
-            await interaction.followup.send('❌ Player não encontrado neste evento.', ephemeral=True)
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -375,6 +325,40 @@ def calcular_liquido(valor_total, reparo, guild_tax, vendor_tax):
     return guild_cut, vendor_cut, base - guild_cut - vendor_cut
 
 
+def calcular_divisao(participants, valor_total, reparo, taxas):
+    """A divisão do loot, num lugar só (QUA-03, revisão de dezembro). O /simular_evento e
+    o /depositar_evento repetiam tudo isto: mudar uma cópia e esquecer a outra faria a
+    simulação mostrar um valor e o depósito pagar outro.
+
+    Devolve (líquido, {discord_id: prata}, [(nome, texto) de cada campo], [linha de cada
+    participante]), ou None se não sobra prata para dividir."""
+    guild_tax, vendor_tax = taxas
+    guild_cut, vendor_cut, net = calcular_liquido(valor_total, reparo, guild_tax, vendor_tax)
+    if net <= 0:
+        return None
+    distribution = _calc_distribution(participants, net)
+
+    # Conta só quem tem share>0 — mostrar o total bruto (incluindo quem foi
+    # excluído da divisão) confundia quem aprova, fazendo parecer que a divisão
+    # é entre mais gente do que realmente recebe prata.
+    ativos = [p for p in participants if float(p['share'] or 0) > 0]
+    qtd_txt = str(len(ativos)) if len(ativos) == len(participants) else f'{len(ativos)} (+{len(participants)-len(ativos)} sem %)'
+    campos = [
+        ('📦 Valor Total',   f'{fmt(valor_total)} prata'),
+        ('🏛️ Taxa Guild',    f'-{fmt(guild_cut)} ({guild_tax}%)'),
+        ('🛒 Taxa Vendedor', f'-{fmt(vendor_cut)} ({vendor_tax}%)'),
+        ('🔧 Reparo',        f'-{fmt(reparo)} prata'),
+        ('✅ Valor Líquido', f'{fmt(net)} prata'),
+        ('👥 Participantes', qtd_txt),
+    ]
+    linhas = []
+    for p in participants:
+        w     = float(p['share'] or 0)   # 0% aparecia como "(100%) → 0 prata" (B-13)
+        valor = distribution[p['discord_id']]
+        linhas.append(f'• <@{p["discord_id"]}> ({w:.0f}%) → **{fmt(valor)} prata**')
+    return net, distribution, campos, linhas
+
+
 async def _update_event_embed(guild, event_id):
     # Só redesenha a lista; quem chama já gravou o que importava. As leituras
     # agora levantam em falha de banco (antes viravam lista vazia e o painel
@@ -401,15 +385,16 @@ async def _update_event_embed(guild, event_id):
 
 
 async def _refresh_participar(guild):
+    """Apaga o painel de #participar e posta o atual. True se ele saiu."""
     try:
         ch_id = await database.run_db(database.get_config, 'channel_participar')
         if not ch_id:
             print(f'[participar] channel_participar não configurado!')
-            return
+            return False
         ch = guild.get_channel(int(ch_id))
         if not ch:
             print(f'[participar] Canal não encontrado: {ch_id}')
-            return
+            return False
 
         active = await database.run_db(database.get_active_events, str(guild.id))
         embed  = discord.Embed(title='⚔️ Eventos em Andamento | XnoMercy', color=cores.OURO)
@@ -433,22 +418,26 @@ async def _refresh_participar(guild):
             if msg.author == guild.me:
                 to_delete.append(msg)
         for msg in to_delete:
-            try: await msg.delete()
-            except Exception: pass
+            with sem_derrubar('participar: apagar o painel antigo', discord.NotFound):
+                await msg.delete()
 
         if view:
             await ch.send(embed=embed, view=view)
         else:
             await ch.send(embed=embed)
+        return True
 
     except Exception as e:
         print(f'[participar] Erro ao atualizar: {e}', file=sys.stderr)
+        return False
 
 
 async def _do_finalize(guild, event_id, by_name):
+    """Encerra o evento, esvazia a call e guarda o canal. False se outro clique já tinha encerrado."""
     try:
         event = await database.run_db(database.get_event, event_id)
-        await database.run_db(database.finish_event, event_id)
+        if not await database.run_db(database.finish_event, event_id):
+            return False
 
         voice_ch_id = event['voice_channel_id'] if event['voice_channel_id'] else ''
         if voice_ch_id:
@@ -456,12 +445,11 @@ async def _do_finalize(guild, event_id, by_name):
             aguardando = await _get_aguardando(guild)
             if voice_ch and aguardando:
                 for member in list(voice_ch.members):
-                    try: await member.move_to(aguardando)
-                    except Exception: pass
+                    await mover_de_call(member, aguardando, 'finalizar evento: mover')
                 await asyncio.sleep(1)
             if voice_ch:
-                try: await voice_ch.delete()
-                except Exception: pass
+                with sem_derrubar('finalizar evento: apagar a call', discord.NotFound):
+                    await voice_ch.delete()
 
         cat_id = await database.run_db(database.get_config, 'category_eventos_finalizados')
         cat    = guild.get_channel(int(cat_id)) if cat_id else None
@@ -486,6 +474,7 @@ async def _do_finalize(guild, event_id, by_name):
         await _refresh_participar(guild)
         await _log(guild, 'Evento #' + str(event_id).zfill(4) + ' finalizado por ' + by_name)
         print(f'[events] Evento #{event_id} finalizado por {by_name}')
+        return True
     except Exception as e:
         print(f'[events] Erro ao finalizar evento #{event_id}: {e}', file=sys.stderr)
         raise e
@@ -493,7 +482,13 @@ async def _do_finalize(guild, event_id, by_name):
 
 # ── Aprovação no #financeiro ───────────────────────────────────────────────────
 
-_EVENTO_NO_TITULO = re.compile(r'Evento #(\d+)')
+_EVENTO_NO_TITULO = re.compile(r'Evento #(\d+)(?: \((\d+)º envio\))?')
+
+
+def _nome_do_envio(event_id, envio):
+    """'Evento #0042' e, depois de uma recusa, 'Evento #0042 (2º envio)'. O clique lê de
+    volta pelo _EVENTO_NO_TITULO."""
+    return f'Evento #{event_id:04d}' + (f' ({envio}º envio)' if envio > 1 else '')
 
 
 class ApproveDepositView(LoggedView):
@@ -506,19 +501,24 @@ class ApproveDepositView(LoggedView):
     (EventsCog.__init__) e, no clique, descobre o evento pelo título do embed e
     remonta a distribuição pelo banco — os participantes ficam congelados
     enquanto o evento está pendente (ver /atualizar_participacao).
+
+    Recusado, o evento volta para o puxador enviar de novo. A mensagem antiga mostra (e
+    guarda aqui) os valores velhos: o `envio` impede que ela mexa no envio novo.
     """
-    def __init__(self, event_id: int = None, distribution: dict = None, participants: list = None):
+    def __init__(self, event_id: int = None, distribution: dict = None, participants: list = None,
+                 envio: int = 1):
         super().__init__(timeout=None)
         self.event_id     = event_id
+        self.envio        = envio
         self.distribution = distribution  # {discord_id: valor}; None = remontar do banco
         self.participants = participants
 
     @staticmethod
     def _do_embed(interaction):
-        """Instância com o id do evento lido do título do embed, ou None."""
+        """Instância com o evento e o envio lidos do título do embed, ou None."""
         embeds = getattr(interaction.message, 'embeds', None) or []
         achou = _EVENTO_NO_TITULO.search(embeds[0].title or '') if embeds else None
-        return ApproveDepositView(int(achou.group(1))) if achou else None
+        return ApproveDepositView(int(achou.group(1)), envio=int(achou.group(2) or 1)) if achou else None
 
     @discord.ui.button(label='✅ Aprovar', style=discord.ButtonStyle.success, custom_id='xnm:aprovar_dep')
     async def aprovar(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -526,12 +526,13 @@ class ApproveDepositView(LoggedView):
             real = self._do_embed(interaction)
             if real is None:
                 await interaction.response.send_message(
-                    '❌ Não reconheci o evento desta mensagem.', ephemeral=True)
+                    '❌ Não reconheci o evento desta mensagem. Nada foi feito; avise quem cuida do bot.',
+                    ephemeral=True)
                 return
             return await real.aprovar.callback(interaction)
 
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         # Defer imediato — daqui pra baixo tem transacao de banco e uma DM POR
@@ -559,8 +560,9 @@ class ApproveDepositView(LoggedView):
         # — a checagem antiga (ler status, depois decidir) deixava uma janela onde 2
         # cliques quase simultâneos passavam os dois e creditavam a prata em dobro.
         # Só segue se ESTE clique venceu a corrida.
-        if not await database.run_db(database.approve_event, self.event_id, interaction.user.display_name):
-            await interaction.followup.send('❌ Já processado.', ephemeral=True)
+        if not await database.run_db(database.approve_event, self.event_id, interaction.user.display_name,
+                                     self.envio):
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         # Crédito tudo-ou-nada numa transação só. Antes era um commit por
@@ -583,9 +585,9 @@ class ApproveDepositView(LoggedView):
             except Exception as e2:
                 print(f'[events] devolver evento #{self.event_id} para pendente: {e2!r}', file=sys.stderr)
                 voltou = False
-            situacao = ('O evento voltou para **pendente** — basta clicar em Aprovar de novo.' if voltou else
-                        f'**O evento #{self.event_id:04d} ficou preso como aprovado sem pagamento** — '
-                        'precisa de correção manual no banco (status de volta para pending).')
+            situacao = ('O evento voltou para **pendente**: clique em Aprovar de novo.' if voltou else
+                        f'**O evento #{self.event_id:04d} ficou preso como aprovado sem pagamento.** '
+                        'Avise quem cuida do bot: o conserto é no banco (status de volta para pending).')
             try:
                 await alertar_financeiro(
                     interaction.guild,
@@ -593,7 +595,7 @@ class ApproveDepositView(LoggedView):
                     f'**Evento #{self.event_id:04d} — {event["title"]}** com {len(creditos)} participante(s).\n'
                     f'Aprovado por {interaction.user.display_name}, mas o crédito falhou.\n\n'
                     f'{situacao}\n'
-                    f'Erro: `{str(e)[:300]}`')
+                    f'_O erro técnico está no log do bot._')
             except Exception as e3:
                 print(f'[events] alerta da falha do evento #{self.event_id}: {e3!r}', file=sys.stderr)
             await interaction.followup.send(
@@ -607,7 +609,7 @@ class ApproveDepositView(LoggedView):
         try:
             embed = interaction.message.embeds[0]
             embed.color = cores.VERDE
-            embed.title = f'✅ Depósito Aprovado — Evento #{self.event_id:04d}'
+            embed.title = f'✅ Depósito Aprovado — {_nome_do_envio(self.event_id, self.envio)}'
             embed.set_footer(text=f'Aprovado por {interaction.user.display_name}')
             for item in self.children: item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
@@ -633,7 +635,7 @@ class ApproveDepositView(LoggedView):
                 # Mention dentro do embed não notifica ninguém (Discord só pinga
                 # mention em `content`) — igual ao /adicionar_saldo, avisa por DM em
                 # vez de pingar o canal inteiro (evitando ping-storm com N participantes).
-                try:
+                with sem_derrubar('evento pago: DM', *DM_FECHADA):
                     membro = interaction.guild.get_member(int(p['discord_id']))
                     if membro:
                         dm = discord.Embed(
@@ -642,8 +644,6 @@ class ApproveDepositView(LoggedView):
                             color=cores.OURO
                         )
                         await membro.send(embed=dm)
-                except Exception:
-                    pass
 
         # Resumo no canal do próprio evento — quem participou não tem acesso ao
         # canal financeiro (staff-only) então não via se/quanto recebeu sem
@@ -677,7 +677,8 @@ class ApproveDepositView(LoggedView):
             real = self._do_embed(interaction)
             if real is None:
                 await interaction.response.send_message(
-                    '❌ Não reconheci o evento desta mensagem.', ephemeral=True)
+                    '❌ Não reconheci o evento desta mensagem. Nada foi feito; avise quem cuida do bot.',
+                    ephemeral=True)
                 return
             return await real.recusar.callback(interaction)
 
@@ -687,19 +688,19 @@ class ApproveDepositView(LoggedView):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
 
         # Antes só editava o embed — o evento continuava 'pending' no banco, então
         # dava pra clicar "Aprovar" depois de "Recusar" e creditar a prata mesmo assim.
-        if not await database.run_db(database.reject_event, self.event_id, interaction.user.display_name):
-            await interaction.followup.send('❌ Já processado.', ephemeral=True)
+        if not await database.run_db(database.reject_event, self.event_id, self.envio):
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         try:
             embed = interaction.message.embeds[0]
             embed.color = cores.VERMELHO
-            embed.title = f'❌ Depósito Recusado — Evento #{self.event_id:04d}'
+            embed.title = f'❌ Depósito Recusado — {_nome_do_envio(self.event_id, self.envio)}'
             embed.set_footer(text=f'Recusado por {interaction.user.display_name}')
             for item in self.children: item.disabled = True
             await interaction.message.edit(embed=embed, view=self)
@@ -712,14 +713,33 @@ class ApproveDepositView(LoggedView):
         try:
             await _log(interaction.guild,
                 f'❌ **{interaction.user.display_name}** recusou o depósito do '
-                f'**Evento #{self.event_id:04d}**.')
+                f'**{_nome_do_envio(self.event_id, self.envio)}**.')
         except Exception as e:
             print(f'[events] erro ao logar recusa do evento #{self.event_id}: {e}', file=sys.stderr)
 
+        texto = ('❌ Depósito recusado. O evento voltou para o puxador, que pode corrigir e enviar de novo '
+                 'com `/depositar_evento`.')
+        if not await self._avisar_puxador(interaction.guild, interaction.user.display_name):
+            texto += '\n⚠️ **Não consegui avisar no canal do evento.** Fale com quem puxou.'
         try:
-            await interaction.followup.send('❌ Depósito recusado.', ephemeral=True)
+            await interaction.followup.send(texto, ephemeral=True)
         except Exception as e:
             print(f'[events] erro ao responder recusa do evento #{self.event_id}: {e}', file=sys.stderr)
+
+    async def _avisar_puxador(self, guild, quem):
+        """Avisa no canal do evento, onde o /depositar_evento funciona: o puxador não vê o
+        #financeiro. True se o aviso saiu."""
+        try:
+            event = await database.run_db(database.get_event, self.event_id)
+            canal = guild.get_channel(int(event['channel_id']))
+            await canal.send(
+                f'❌ <@{event["creator_id"]}>, o depósito do **Evento #{self.event_id:04d}** foi recusado por '
+                f'{quem}. Corrija e envie de novo com `/depositar_evento`. '
+                'Para mudar quem recebe, use antes o `/atualizar_participacao`.')
+            return True
+        except Exception as e:      # canal apagado ou Discord fora: a recusa já valeu
+            print(f'[events] aviso da recusa do evento #{self.event_id}: {e!r}', file=sys.stderr)
+            return False
 
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
@@ -729,10 +749,18 @@ class EventsCog(commands.Cog):
         self.bot = bot
         bot.add_view(CreateEventView())
         bot.add_view(ApproveDepositView())   # botões de depósito postados antes do restart
+        self._restaurados = set()            # servidores cujo painel já saiu neste processo
 
     @commands.Cog.listener()
     async def on_ready(self):
+        # O on_ready repete a cada reconexão, mas botão e painel só se perdem quando o
+        # processo reinicia: refazer apagava e postava o painel à toa (PERF-06, revisão
+        # de 12/2026). O que falhou tenta de novo na próxima reconexão.
         for guild in self.bot.guilds:
+            if guild.id in self._restaurados:
+                continue
+            self._restaurados.add(guild.id)
+            saiu = False
             try:
                 active = await database.run_db(database.get_active_events, str(guild.id))
                 for ev in active:
@@ -741,10 +769,13 @@ class EventsCog(commands.Cog):
                     self.bot.add_view(ParticipateView(active))
                 # Restaura o painel de participar (uma vez só — antes chamava duas
                 # vezes seguidas, apagando/repostando o painel em dobro a cada reconexão)
-                await _refresh_participar(guild)
-                print(f'[on_ready] {len(active)} evento(s) em {guild.name} — painel restaurado')
+                saiu = await _refresh_participar(guild)
+                if saiu:
+                    print(f'[on_ready] {len(active)} evento(s) em {guild.name} — painel restaurado')
             except Exception as e:
                 print(f'[events] Erro ao restaurar painel: {e}', file=sys.stderr)
+            if not saiu:
+                self._restaurados.discard(guild.id)
 
     # ── /atualizar_participacao ──────────────────────────────────────────────────
     @app_commands.command(name='atualizar_participacao', description='Define a participação de um player. Use 0 para excluí-lo da distribuição.')
@@ -757,23 +788,18 @@ class EventsCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         try:
             if not (can_manage_events(interaction.user) or is_staff_up(interaction.user)):
-                await interaction.followup.send('❌ Sem permissão.', ephemeral=True)
+                await interaction.followup.send(SO_PUXADOR, ephemeral=True)
                 return
 
             event = await database.run_db(database.get_event_by_channel, str(interaction.channel_id))
             if not event:
-                await interaction.followup.send(
-                    '❌ Este canal não é um canal de evento. Use este comando dentro do canal do evento.',
-                    ephemeral=True
-                )
+                await interaction.followup.send(FORA_DO_CANAL, ephemeral=True)
                 return
             # Depois do /depositar_evento a distribuição já foi mostrada no
             # #financeiro; mexer na participação agora mudaria quem recebe sem
             # ninguém ver (a aprovação depois de um restart recalcula do banco).
             if event['status'] not in ('active', 'finished'):
-                await interaction.followup.send(
-                    '❌ Este evento já foi enviado para aprovação; a participação não pode mais mudar.',
-                    ephemeral=True)
+                await interaction.followup.send(JA_DEPOSITADO, ephemeral=True)
                 return
 
             valor = max(0, min(100, valor))
@@ -790,10 +816,8 @@ class EventsCog(commands.Cog):
 
         except Exception as e:
             print(f'[atualizar_participacao] {e}', file=sys.stderr)
-            try:
+            with sem_derrubar('atualizar_participacao: resposta'):
                 await interaction.followup.send('❌ Erro ao atualizar participação. Tente novamente.', ephemeral=True)
-            except Exception:
-                pass
 
     # ── /simular_evento ────────────────────────────────────────────────────────
     @app_commands.command(name='simular_evento', description='Simula a distribuição proporcional do loot. Informe o valor total e o reparo.')
@@ -804,7 +828,7 @@ class EventsCog(commands.Cog):
         # precisa do banco é conferido antes do defer; depois dele, a 1ª mensagem
         # herdaria o público, e por isso as recusas passam por so_para_quem_pediu.
         if not (can_manage_events(interaction.user) or is_staff_up(interaction.user)):
-            await so_para_quem_pediu(interaction, '❌ Sem permissão.')
+            await so_para_quem_pediu(interaction, SO_PUXADOR)
             return
 
         # Aceita 1.200.000 / 1200000 / 1,200,000 — ver bank.parse_prata. O campo era
@@ -812,64 +836,43 @@ class EventsCog(commands.Cog):
         valor_total_n = parse_prata(valor_total)
         reparo_n      = parse_prata(reparo if reparo not in (None, '') else '0')
         if valor_total_n is None or reparo_n is None:
-            await so_para_quem_pediu(
-                interaction,
-                '❌ Valor não reconhecido. Escreva como preferir: `25.000.000`, `25000000` ou `25,000,000`.')
+            await so_para_quem_pediu(interaction, VALOR_INVALIDO)
             return
         if valor_total_n <= 0 or reparo_n < 0:
-            await so_para_quem_pediu(
-                interaction, '❌ O loot precisa ser maior que zero e o reparo não pode ser negativo.')
+            await so_para_quem_pediu(interaction, VALORES_RUINS)
             return
         valor_total, reparo = valor_total_n, reparo_n
 
         await interaction.response.defer()
         event = await database.run_db(database.get_event_by_channel, str(interaction.channel_id))
         if not event:
-            await so_para_quem_pediu(interaction, '❌ Este canal não é um canal de evento.')
+            await so_para_quem_pediu(interaction, FORA_DO_CANAL)
             return
 
         participants = await database.run_db(database.get_event_participants, event['id'])
         if not participants:
-            await so_para_quem_pediu(interaction, '❌ Nenhum participante registrado.')
+            await so_para_quem_pediu(interaction, SEM_PARTICIPANTES)
             return
 
         taxas = await _taxas()
         if taxas is None:
             await so_para_quem_pediu(interaction, ERRO_TAXAS)
             return
-        guild_tax, vendor_tax = taxas
-        guild_cut, vendor_cut, net = calcular_liquido(valor_total, reparo, guild_tax, vendor_tax)
-
-        if net <= 0:
-            await so_para_quem_pediu(interaction, '❌ Valor líquido negativo!')
+        divisao = calcular_divisao(participants, valor_total, reparo, taxas)
+        if divisao is None:
+            await so_para_quem_pediu(interaction, SEM_LIQUIDO)
             return
-
-        distribution = _calc_distribution(participants, net)
+        _, _, campos, linhas = divisao
 
         embed = discord.Embed(
             title=f'📊 Simulação — Evento #{event["id"]:04d} — {event["title"]}',
             color=cores.OURO
         )
-        embed.add_field(name='📦 Valor Total',   value=f'{fmt(valor_total)} prata',           inline=True)
-        embed.add_field(name='🏛️ Taxa Guild',    value=f'-{fmt(guild_cut)} ({guild_tax}%)',   inline=True)
-        embed.add_field(name='🛒 Taxa Vendedor', value=f'-{fmt(vendor_cut)} ({vendor_tax}%)', inline=True)
-        embed.add_field(name='🔧 Reparo',        value=f'-{fmt(reparo)} prata',               inline=True)
-        embed.add_field(name='✅ Valor Líquido', value=f'{fmt(net)} prata',                   inline=True)
-        # Conta só quem tem share>0 — mostrar o total bruto (incluindo quem foi
-        # excluído da divisão) confundia quem aprova, fazendo parecer que a divisão
-        # é entre mais gente do que realmente recebe prata.
-        ativos = [p for p in participants if float(p['share'] or 0) > 0]
-        qtd_txt = str(len(ativos)) if len(ativos) == len(participants) else f'{len(ativos)} (+{len(participants)-len(ativos)} sem %)'
-        embed.add_field(name='👥 Participantes', value=qtd_txt, inline=True)
-
-        lines = []
-        for p in participants:
-            w     = float(p['share'] or 0)   # 0% aparecia como "(100%) → 0 prata" (B-13)
-            valor = distribution[p['discord_id']]
-            lines.append(f'• <@{p["discord_id"]}> ({w:.0f}%) → **{fmt(valor)} prata**')
+        for nome, texto in campos:
+            embed.add_field(name=nome, value=texto, inline=True)
         # add_lista: com 70 players esta lista passa dos 1024 e o Discord recusa
         # a mensagem inteira — /simular_evento nao mostraria nada.
-        add_lista(embed, '💰 Distribuição Proporcional', lines)
+        add_lista(embed, '💰 Distribuição Proporcional', linhas)
         embed.set_footer(text='Use /depositar_evento para enviar para aprovação')
 
         await interaction.followup.send(embed=embed)
@@ -884,7 +887,7 @@ class EventsCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not (can_manage_events(interaction.user) or is_staff_up(interaction.user)):
-            await interaction.followup.send('❌ Sem permissão.', ephemeral=True)
+            await interaction.followup.send(SO_PUXADOR, ephemeral=True)
             return
 
         # Aceita 1.200.000 / 1200000 / 1,200,000 — ver bank.parse_prata. O campo era
@@ -892,40 +895,36 @@ class EventsCog(commands.Cog):
         valor_total_n = parse_prata(valor_total)
         reparo_n      = parse_prata(reparo if reparo not in (None, '') else '0')
         if valor_total_n is None or reparo_n is None:
-            await interaction.followup.send(
-                '❌ Valor não reconhecido. Escreva como preferir: `25.000.000`, `25000000` ou `25,000,000`.',
-                ephemeral=True)
+            await interaction.followup.send(VALOR_INVALIDO, ephemeral=True)
             return
         if valor_total_n <= 0 or reparo_n < 0:
-            await interaction.followup.send(
-                '❌ O loot precisa ser maior que zero e o reparo não pode ser negativo.', ephemeral=True)
+            await interaction.followup.send(VALORES_RUINS, ephemeral=True)
             return
         valor_total, reparo = valor_total_n, reparo_n
 
         event = await database.run_db(database.get_event_by_channel, str(interaction.channel_id))
         if not event:
-            await interaction.followup.send('❌ Este canal não é um canal de evento.', ephemeral=True)
+            await interaction.followup.send(FORA_DO_CANAL, ephemeral=True)
             return
 
         if event['status'] not in ('active', 'finished'):
-            await interaction.followup.send('❌ Evento já processado.', ephemeral=True)
+            await interaction.followup.send(JA_DEPOSITADO, ephemeral=True)
             return
 
         participants = await database.run_db(database.get_event_participants, event['id'])
         if not participants:
-            await interaction.followup.send('❌ Nenhum participante registrado.', ephemeral=True)
+            await interaction.followup.send(SEM_PARTICIPANTES, ephemeral=True)
             return
 
         taxas = await _taxas()
         if taxas is None:
             await interaction.followup.send(ERRO_TAXAS, ephemeral=True)
             return
-        guild_tax, vendor_tax = taxas
-        guild_cut, vendor_cut, net = calcular_liquido(valor_total, reparo, guild_tax, vendor_tax)
-
-        if net <= 0:
-            await interaction.followup.send('❌ Valor líquido negativo!', ephemeral=True)
+        divisao = calcular_divisao(participants, valor_total, reparo, taxas)
+        if divisao is None:
+            await interaction.followup.send(SEM_LIQUIDO, ephemeral=True)
             return
+        net, distribution, campos, linhas = divisao
 
         # O canal ANTES de marcar o evento como pendente (B-06): sem canal
         # configurado (ou apagado) ninguém recebia os botões, o evento ficava
@@ -941,36 +940,23 @@ class EventsCog(commands.Cog):
         # Reivindica o evento atomicamente ANTES de montar a mensagem de aprovação —
         # se perder a corrida (já reivindicado por outra chamada quase simultânea),
         # aborta sem postar uma 2ª mensagem de aprovação divergente pro mesmo evento.
-        if not await database.run_db(database.deposit_event, event['id'], valor_total, reparo, net):
-            await interaction.followup.send(
-                '❌ Este evento já foi processado ou está aguardando aprovação.', ephemeral=True)
+        envio = await database.run_db(database.deposit_event, event['id'], valor_total, reparo, net)
+        if not envio:
+            await interaction.followup.send(JA_DEPOSITADO, ephemeral=True)
             return
-        distribution = _calc_distribution(participants, net)
-
-        lines = []
-        for p in participants:
-            w     = float(p['share'] or 0)
-            valor = distribution[p['discord_id']]
-            lines.append(f'• <@{p["discord_id"]}> ({w:.0f}%) → **{fmt(valor)} prata**')
 
         embed = discord.Embed(
-            title=f'⏳ Aprovação Pendente — Evento #{event["id"]:04d}',
+            title=f'⏳ Aprovação Pendente — {_nome_do_envio(event["id"], envio)}',
             description=f'**{event["title"]}** | Puxador: {interaction.user.display_name}',
             color=cores.OURO
         )
-        embed.add_field(name='📦 Valor Total',   value=f'{fmt(valor_total)} prata',           inline=True)
-        embed.add_field(name='🏛️ Taxa Guild',    value=f'-{fmt(guild_cut)} ({guild_tax}%)',   inline=True)
-        embed.add_field(name='🛒 Taxa Vendedor', value=f'-{fmt(vendor_cut)} ({vendor_tax}%)', inline=True)
-        embed.add_field(name='🔧 Reparo',        value=f'-{fmt(reparo)} prata',               inline=True)
-        embed.add_field(name='✅ Valor Líquido', value=f'{fmt(net)} prata',                   inline=True)
-        ativos = [p for p in participants if float(p['share'] or 0) > 0]
-        qtd_txt = str(len(ativos)) if len(ativos) == len(participants) else f'{len(ativos)} (+{len(participants)-len(ativos)} sem %)'
-        embed.add_field(name='👥 Participantes', value=qtd_txt, inline=True)
+        for nome, texto in campos:
+            embed.add_field(name=nome, value=texto, inline=True)
         # add_lista: este e' o embed de APROVACAO, com os botoes. Se estourar, o
         # deposito nao chega pra aprovar — mesma falha do split.
-        add_lista(embed, '💰 Distribuição', lines)
+        add_lista(embed, '💰 Distribuição', linhas)
 
-        view = ApproveDepositView(event['id'], distribution, [dict(p) for p in participants])
+        view = ApproveDepositView(event['id'], distribution, [dict(p) for p in participants], envio)
         try:
             await fin_ch.send(embed=embed, view=view)
         except Exception as e:
@@ -983,7 +969,7 @@ class EventsCog(commands.Cog):
 
         await _log(interaction.guild,
             f'⏳ **{interaction.user.display_name}** enviou depósito de **{fmt(valor_total)} prata** '
-            f'do **Evento #{event["id"]:04d} — {event["title"]}** para aprovação.')
+            f'do **{_nome_do_envio(event["id"], envio)} — {event["title"]}** para aprovação.')
 
         await interaction.followup.send('✅ Enviado para aprovação no canal financeiro!', ephemeral=True)
 

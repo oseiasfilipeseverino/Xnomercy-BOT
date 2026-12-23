@@ -3,8 +3,12 @@
 Executa conferir_site com o site de mentira. Uso:  python test_vigia.py
 """
 import asyncio
+import contextlib
+import io
 import pathlib
 import sys
+
+import requests
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 falhas = []
@@ -19,6 +23,7 @@ def checar(cond, label):
 import vigia
 
 respostas = []
+responde_de_verdade = vigia.site_responde
 vigia.site_responde = lambda url=None: respostas.pop(0)
 cog = vigia.Vigia.__new__(vigia.Vigia)
 cog.falhas, cog.caiu_em, cog.ultimo_motivo = 0, None, ''
@@ -46,6 +51,21 @@ asyncio.run(rodar([None]))
 checar(len(dms) == 2 and 'voltou' in dms[1], f'voltou: 1 DM avisando ({dms[-1:]})')
 asyncio.run(rodar([None, 'HTTP 502', None]))
 checar(len(dms) == 2, f'oscilacao de 1 minuto nao gera DM ({len(dms)})')
+
+# UX-9: a DM trazia o nome do erro do Python ("ConnectTimeout") e nada sobre o que fazer.
+checar('confira' in dms[0].lower(), f'a DM de queda diz o que fazer ({dms[0]!r})')
+for erro, motivo in ((requests.ConnectTimeout('HTTPSConnectionPool boom 42'), 'não respondeu'),
+                     (requests.ConnectionError('HTTPSConnectionPool boom 42'), 'não consegui conectar')):
+    def cair(*a, erro=erro, **kw):
+        raise erro
+    antes, requests.get = requests.get, cair
+    try:
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            dito = responde_de_verdade()
+    finally:
+        requests.get = antes
+    checar(motivo in dito and type(erro).__name__ not in dito, f'{type(erro).__name__}: motivo em português ({dito!r})')
+    checar('boom 42' in log.getvalue(), f'e o erro técnico no log de erros ({log.getvalue()!r})')
 
 if falhas:
     print(f'\nFALHOU: {len(falhas)}')

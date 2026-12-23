@@ -7,6 +7,8 @@ ganhava Membro e "[NM] Nick". Também B-25: a confirmação "pública" saía pri
 Executa o comando com Discord e API de mentira. Uso:  python test_registro_dono.py
 """
 import asyncio
+import contextlib
+import io
 import pathlib
 import sys
 import types
@@ -21,8 +23,11 @@ def checar(cond, label):
     print(f'  {"ok  " if cond else "FALHA"}  {label}')
 
 
+import discord
+
 import albion_register as ar
 
+aplicar_de_verdade = ar._apply_member
 aplicados, logs, publicos = [], [], []
 
 
@@ -34,9 +39,14 @@ async def aplicar(member, guild, nome, reason):
 async def log(guild, embed):
     logs.append(embed)
 
+async def run_db(fn, *a):
+    return fn(*a)
+
 ar._apply_member = aplicar
 ar._log = log
 ar._search_player = lambda nick: {'Name': nick, 'GuildName': ar.GUILD_NAME}
+ar.db.run_db = run_db
+ar.db.personagens_vinculados = dict      # ninguém vinculado: aqui vale o apelido (vínculo: test_vinculo.py)
 
 
 class Membro:
@@ -80,6 +90,34 @@ async def rodar():
     await cog.albion_register.callback(cog, i, 'Novato')
     checar(aplicados == [(3, 'Novato')], f'registra ({aplicados})')
     checar(any('Registro concluído' in (t or '') for t in publicos), 'a confirmação sai no canal (pública)')
+
+    # UX-9: "❌ Erro: 500 Internal Server Error" ia para a pessoa; pela fila, para o canal todo.
+    print('\n-- dar o cargo falha: o que fazer para a pessoa, o erro técnico no log')
+    ar._apply_member = aplicar_de_verdade
+    ar.permissions.can_see_recruit_tickets = lambda u: True
+    resposta = types.SimpleNamespace(status=500, reason='Internal Server Error')
+    for erro, passo in ((discord.HTTPException(resposta, 'boom 42'), 'de novo'),
+                        (discord.Forbidden(resposta, 'boom 42'), 'cargo do bot')):
+        async def recusa(*a, **kw): raise erro
+        novo.add_roles, novo.name = recusa, 'novato'
+        guild.roles = [types.SimpleNamespace(name='Membro')]
+        guild.get_member, guild.get_channel = lambda i: novo, lambda i: types.SimpleNamespace(send=mandar)
+        item = {'discord_id': '3', 'origem': 'auto', 'nick': 'Novato', 'channel_id': '55', 'pedido_por': '3'}
+        for onde in ('/albion_register', '/registrar', 'fila'):
+            publicos.clear()
+            i = inter(novo)
+            with contextlib.redirect_stderr(io.StringIO()) as log_de_erros:
+                if onde == 'fila':
+                    await cog._resolver_item(guild, item, {'Name': 'Novato', 'GuildName': ar.GUILD_NAME}, {})
+                elif onde == '/registrar':
+                    await cog.registrar.callback(cog, i, novo, 'Novato')
+                else:
+                    await cog.albion_register.callback(cog, i, 'Novato')
+            lido = ' '.join([t or '' for t, _ in i.followup.msgs] + [t or '' for t in publicos])
+            checar(passo in lido and 'boom' not in lido and 'Internal' not in lido and '✅' not in lido,
+                   f'{onde}: {type(erro).__name__} diz o que fazer, sem o erro técnico ({lido!r})')
+            checar('boom 42' in log_de_erros.getvalue(),
+                   f'{onde}: o erro técnico sai no log de erros ({log_de_erros.getvalue()!r})')
 
 
 asyncio.run(rodar())

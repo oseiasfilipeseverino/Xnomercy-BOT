@@ -6,7 +6,8 @@ split do evento #7 do site virava participante do evento #7 do bot. Agora:
 - os eventos novos do bot nascem a partir de 1.000.000, e o init_db garante isso a
   cada boot (uma restauração põe o contador no maior id da cópia);
 - os 9 eventos do bot que ainda aceitavam /depositar_evento em 19/12 ficam
-  encerrados sem depósito (decisão da liderança, 20/12).
+  encerrados sem depósito (decisão da liderança, 20/12). O #5 e o #10, que esperavam
+  aprovação, também: um era teste, e o outro foi pago por fora (22/12).
 
 Roda por testes_banco.py; sem DATABASE_URL, pula.
 Uso:  python testes_banco.py test_eventos_contador_real.py
@@ -54,7 +55,7 @@ def init_db_com_log():
 
 
 ANTIGOS = (1, 4, 8, 11, 14, 15, 16, 17, 18)          # status 'finished' em 19/12
-OUTROS = {2: 'approved', 5: 'pending', 19: 'finished', 20: 'active'}
+OUTROS = {2: 'approved', 5: 'pending', 10: 'pending', 19: 'finished', 20: 'active', 21: 'pending'}
 TODOS = ANTIGOS + tuple(OUTROS)
 db.init_db()
 try:
@@ -76,10 +77,13 @@ try:
     log = init_db_com_log()
     st = dict(q('SELECT id, status FROM events WHERE id = ANY(%s)', (list(TODOS),), 'all'))
     checar(all(st[i] == 'closed' for i in ANTIGOS), f'os 9 ficam encerrados ({st})')
-    checar(st[2] == 'approved' and st[5] == 'pending', 'aprovado e pendente não mudam')
+    checar(st[2] == 'approved' and st[21] == 'pending', 'aprovado e outro pendente não mudam')
+    for i, motivo in ((5, 'teste'), (10, 'pago por fora')):
+        checar(st[i] == 'closed', f'o #{i} ({motivo}), que ficou pendente, é encerrado')
+        checar(not db.approve_event(i, 'Líder', 1), f'e o botão Aprovar antigo do #{i} não paga mais')
     checar(st[19] == 'finished' and st[20] == 'active', 'evento fora da lista não muda')
     checar(not db.deposit_event(1, 100.0, 0.0, 100.0), '/depositar_evento recusa um dos 9')
-    checar('9' in log and '#18' in log, f'o log diz o que foi encerrado ({log.strip()!r})')
+    checar('11 evento' in log and '#5,' in log and '#10,' in log and '#18' in log and '#21' not in log, f'o log diz o que foi encerrado ({log.strip()!r})')
 
     print('\n-- rodar de novo não mexe')
     antes = q('SELECT id, status, approved_by, approved_at FROM events WHERE id = ANY(%s) ORDER BY id',
@@ -89,6 +93,9 @@ try:
                (list(TODOS),), 'all')
     checar(antes == depois, 'nada muda na 2ª vez')
     checar('encerr' not in log2, f'e o log fica quieto ({log2.strip()!r})')
+    q("UPDATE events SET status='rejected' WHERE id = 10")
+    db.init_db()
+    checar(q('SELECT status FROM events WHERE id = 10', (), 'one')[0] == 'rejected', 'se alguém já recusou o #10 pelo botão, fica recusado')
 finally:
     q("DELETE FROM events WHERE id = ANY(%s) OR title LIKE 'Teste contador%%'", (list(TODOS),))
 

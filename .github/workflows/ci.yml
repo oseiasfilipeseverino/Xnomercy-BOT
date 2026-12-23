@@ -1,0 +1,52 @@
+# Testes antes de publicar (MAN-01, revisão de 12/2026).
+# Com "Wait for CI" ligado no Railway, o deploy espera este job e é pulado se ele falhar.
+# Python 3.13 e Postgres 18: os mesmos da produção (MAN-02 e MAN-03).
+name: ci
+# Todo envio, de qualquer branch: o main recebe o commit que já passou aqui.
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: teste
+          POSTGRES_PASSWORD: teste
+          POSTGRES_DB: teste
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U teste -d teste" --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    env:
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        # Mesmo nome de pasta deste PC: o test_prata_inteira procura o bot por ele.
+        working-directory: BOT XNOMERCY CLAUDE
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: BOT XNOMERCY CLAUDE
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: BOT XNOMERCY CLAUDE/requirements*.txt
+      - run: pip install -r requirements.txt
+      # O site é repositório privado e não vem pra cá: os testes que conferem o site
+      # ao lado (backup, log do aprovador, prata inteira, recusar split) pulam só essa parte.
+      - name: Bateria sem banco
+        run: sh rodar_testes.sh
+      # O Postgres do serviço vem sem TLS; a testes_banco.py põe o intermediário TLS
+      # na frente, porque a conexão do bot exige TLS como a de produção.
+      - name: Bateria com Postgres 18
+        env:
+          TEST_DATABASE_URL: postgresql://teste:teste@localhost:5432/teste
+          TEST_DATABASE_SEM_TLS: "1"
+        run: python testes_banco.py

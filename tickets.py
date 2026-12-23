@@ -13,8 +13,8 @@ from discord import app_commands
 from discord.ext import commands
  
 import database
-from discord_utils import SEM_MENCOES, log_channel
-from permissions import is_financial
+from discord_utils import BANCO_FORA, SEM_MENCOES, log_channel, sem_derrubar
+from permissions import SO_LIDERANCA, is_financial
 from view_utils import LoggedView
 
 
@@ -77,7 +77,7 @@ async def categoria_com_espaco(guild, categoria, nome_base):
 def nome_do_canal(user) -> str:
     """Apelido do servidor sem a tag de guild: '[NM] Fulano 🏹' -> 'fulano'.
 
-    Antes ia o nome de usuário do Discord ("ketchup_123"), que a staff não
+    Antes ia o nome de usuário do Discord ("usuario_99"), que a staff não
     reconhece — o apelido é o nick do Albion. Sem apelido aproveitável, volta
     pro nome de usuário."""
     apelido = re.sub(r'^\s*\[[^\]]*\]\s*', '', getattr(user, 'display_name', '') or '')
@@ -98,8 +98,7 @@ class ReopenTicketView(LoggedView):
                        custom_id='xnm:reabrir_ticket')
     async def reabrir(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not is_financial(interaction.user):
-            await interaction.response.send_message(
-                '❌ Apenas Líder ou Vice Líder pode reabrir tickets.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         # Mexer em canal e' chamada de rede; defer antes pra nao correr contra os 3s.
@@ -108,7 +107,8 @@ class ReopenTicketView(LoggedView):
         if not await database.run_db(database.reopen_ticket_db, str(interaction.channel.id)):
             await interaction.followup.send(
                 '❌ Não consegui reabrir. Provavelmente esta pessoa já tem outro '
-                'ticket aberto deste tipo — feche o outro primeiro.', ephemeral=True)
+                'ticket aberto deste tipo — feche o outro primeiro. Se não tiver, '
+                'tente de novo em instantes.', ephemeral=True)
             return
 
         guild = interaction.guild
@@ -214,10 +214,8 @@ async def arquivar_ticket(channel, guild, mensagem_botao=None, quem=None):
             vencedora = await database.run_db(database.get_config, archive_key)
             if vencedora and vencedora != str(category.id):
                 perdedora, category = category, guild.get_channel(int(vencedora)) or category
-                try:
+                with sem_derrubar('tickets: apagar a categoria duplicada', discord.NotFound):
                     await perdedora.delete(reason='Categoria de arquivo duplicada')
-                except Exception:
-                    pass
  
         # Troca o Fechar pelo Reabrir. Antes o botao so ficava desabilitado e
         # o canal ficava trancado pra sempre — fechar por engano exigia um
@@ -270,14 +268,12 @@ async def arquivar_ticket(channel, guild, mensagem_botao=None, quem=None):
         # de dado que ninguém pede de volta porque ninguém sabe que existiu.
         print(f'[tickets] falha ao arquivar canal {channel.id}: {e!r}',
               flush=True, file=sys.stderr)
-        try:
+        with sem_derrubar('tickets: aviso de que não arquivou'):
             await channel.send(
                 '⚠️ O ticket foi marcado como **fechado**, mas não consegui movê-lo '
                 'para o arquivo — o canal continua aqui, com o histórico intacto.\n'
                 'Avise a liderança: pode ser que as categorias de arquivo estejam '
                 'lotadas (o Discord permite 50 canais por categoria).')
-        except Exception:
-            pass
 
 
 class CloseTicketView(LoggedView):
@@ -383,17 +379,23 @@ class TicketButton(discord.ui.Button):
             except Exception as e:
                 print(f'[ticket aberto] {e!r}', file=sys.stderr)
                 existing = None
-            mention = 'já existe'
-            if existing and not existing['channel_id'].startswith(database.RESERVA_PREFIXO):
-                ch = guild.get_channel(int(existing['channel_id']))
-                mention = ch.mention if ch else 'canal não encontrado'
-            if self.ticket_type == 'regear':
+            sem_canal = not existing or existing['channel_id'].startswith(database.RESERVA_PREFIXO)
+            ch = None if sem_canal else guild.get_channel(int(existing['channel_id']))
+            if sem_canal:
+                texto = ('⚠️ Você já tem um ticket deste tipo aberto ou sendo criado. Procure o canal dele na '
+                         'lista; se não aparecer em um minuto, avise quem cuida do bot.')
+            elif ch is None:
+                # O canal foi apagado à mão, mas o ticket segue aberto no banco.
+                texto = ('❌ Você já tem um ticket deste tipo, mas o canal dele não existe mais. '
+                         'Avise quem cuida do bot para liberar.')
+            elif self.ticket_type == 'regear':
                 # Regear aceita vários tickets abertos; só barra o que ainda não
                 # foi enviado (a morte nova entra nele, que aceita várias builds).
-                texto = (f'❌ Você já tem um pedido de regear sendo montado: {mention}\n'
+                texto = (f'❌ Você já tem um pedido de regear sendo montado: {ch.mention}\n'
                          'Adicione a morte nova nele, ou envie esse pedido e depois abra outro.')
             else:
-                texto = f'❌ Você já tem um ticket aberto: {mention}'
+                texto = (f'❌ Você já tem um ticket aberto: {ch.mention}\n'
+                         'Fale por ele, ou clique em **Fechar Ticket** lá e abra outro.')
             await interaction.followup.send(texto, ephemeral=True)
             return
 
@@ -496,21 +498,17 @@ class TicketButton(discord.ui.Button):
             # painel (e virava "#desconhecido" depois que o ticket era apagado).
             aviso = await interaction.followup.send(f'✅ Ticket criado! {ch.mention}',
                                                     ephemeral=True, wait=True)
-            try:
+            with sem_derrubar('tickets: apagar a confirmação', discord.NotFound):
                 await aviso.delete(delay=10)
-            except Exception:
-                pass
         except Exception as e:
             # Canal ja existe e esta registrado no banco -- mesmo se o envio da
             # mensagem falhar (rate limit, permissao), avisa quem abriu em vez de
             # deixar a interacao simplesmente "falhar" sem explicacao nenhuma.
             print(f'[tickets] Erro ao enviar mensagem inicial do ticket {ch.id}: {e}', file=sys.stderr)
-            try:
+            with sem_derrubar('tickets: resposta'):
                 await interaction.followup.send(
                     f'⚠️ Ticket criado em {ch.mention}, mas houve um erro ao postar a mensagem inicial. '
                     f'Avise a liderança.', ephemeral=True)
-            except Exception:
-                pass
  
  
 # ── Painéis individuais por tipo ───────────────────────────────────────────────
@@ -566,14 +564,13 @@ class TicketsCog(commands.Cog):
         confirmar='Digite APAGAR para confirmar — a ação não tem volta.')
     async def arquivar(self, interaction: discord.Interaction, confirmar: str = ''):
         if not is_financial(interaction.user):
-            await interaction.response.send_message(
-                '❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         fechados = await database.run_db(database.get_closed_tickets)
         if not fechados:
             await interaction.response.send_message(
-                'ℹ️ Nenhum ticket fechado pra arquivar.', ephemeral=True)
+                BANCO_FORA if fechados is None else 'ℹ️ Nenhum ticket fechado pra arquivar.', ephemeral=True)
             return
 
         # Confirmacao por digitacao: apagar canal e' irreversivel e leva junto todo
@@ -617,7 +614,8 @@ class TicketsCog(commands.Cog):
         if nao_achados:
             resumo += f'\n• {nao_achados} canal(is) já não existia(m) — registro limpo.'
         if erros:
-            resumo += f'\n• ⚠️ {erros} falhou/falharam (sem permissão?) e continuam na lista.'
+            resumo += (f'\n• ⚠️ {erros} não saíram e continuam na lista. Confira se o bot tem a permissão '
+                       '**Gerenciar Canais** e rode de novo.')
 
         # O log vem PRIMEIRO e vai pra outro canal: rodando o /arquivar de
         # dentro de um ticket fechado, o canal da interação é apagado no meio e
@@ -649,7 +647,7 @@ class TicketsCog(commands.Cog):
     ])
     async def postar_painel(self, interaction: discord.Interaction, tipo: str):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
  
         # defer PUBLICO: o painel abaixo e' a mensagem que a guild vai clicar
@@ -704,6 +702,15 @@ class TicketsCog(commands.Cog):
             print(f'[tickets] painel postado, mas nao guardei o id: {e!r}', file=sys.stderr)
 
     @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        """Canal de ticket apagado à mão: solta o ticket. Ele ficava aberto no banco, e a pessoa nunca
+        mais conseguia abrir outro do mesmo tipo."""
+        try:
+            await database.run_db(database.close_ticket_db, str(channel.id))
+        except Exception as e:
+            print(f'[tickets] canal {channel.id} apagado, e o ticket dele não foi solto: {e!r}', file=sys.stderr)
+
+    @commands.Cog.listener()
     async def on_guild_update(self, antes, depois):
         if antes.icon == depois.icon:
             return
@@ -752,7 +759,7 @@ class TicketsCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
         await database.run_db(database.set_ticket_message, tipo, titulo, mensagem.replace('\\n', '\n'))
         await interaction.followup.send(f'✅ Mensagem do ticket **{tipo}** atualizada!', ephemeral=True)

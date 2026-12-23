@@ -151,9 +151,9 @@ class Conn:
         pass
 
 
-LINHAS = [('111', 'Gayzaoviadao', 932000.0, -803889478.0, 804821478.0),
-          ('222', 'AndreSuvan', 19442909.0, 18822910.0, 619999.0),
-          ('333', 'Criminouso', 11932918.0, 11312919.0, 619999.0)]
+LINHAS = [('111', 'BancoDaGuild', 1000000.0, -500000000.0, 501000000.0),
+          ('222', 'Ferrugem', 9000000.0, 8876544.0, 123456.0),
+          ('333', 'Neblina', 7000000.0, 6876544.0, 123456.0)]
 
 orig_get, orig_rel, orig_cfg = (database.get_connection, database.release,
                                 database.get_config)

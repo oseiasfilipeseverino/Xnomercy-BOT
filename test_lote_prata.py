@@ -32,7 +32,7 @@ quebra_em = {'3'}
 async def run_db(fn, *args):
     nome = fn.__name__
     if nome == '_resolve_members':
-        return [Membro(i) for i in ('1', '2', '3', '4')], []
+        return [Membro(i) for i in ('1', '2', '3', '4')], ['Fulano']
     did = args[0] if args else None
     if nome in ('update_player_balance', 'debit_player_balance', 'zero_player_balance') and did in quebra_em:
         raise RuntimeError('network error')
@@ -108,6 +108,9 @@ async def rodar():
         t = texto(enviados[-1]) if enviados else ''
         checar('P3' in t and 'NÃO processados' in t, f'diz que P3 ficou de fora ({t[-120:]})')
         checar('P4' in t.split('NÃO processados')[0], 'e que P4 (depois da falha) foi processado')
+        # Rodar tudo de novo por causa de um nome errado também pagaria em dobro (UX-9).
+        campo = t.partition('Não encontrados')[2].partition('🚨')[0]
+        checar('SÓ para estes' in campo and 'Fulano' in campo, f'nome não achado: diz para repetir só esse ({campo!r})')
 
 
 async def extrato_dia():
@@ -119,8 +122,12 @@ async def extrato_dia():
          'enviou': 'Puxador'}
     splits = [dict(s, status='approved'), dict(s, status='rejected', titulo='B')]
 
+    # O pago vem dos lançamentos de loot, e não da média por pessoa (BUG-D9).
+    mov = [{'tipo': 'bonus', 'lancamentos': 1, 'pessoas': 1, 'total': 700_000},
+           {'tipo': 'loot', 'lancamentos': 5, 'pessoas': 5, 'total': 4_999_998}]
+
     async def run_db_extrato(fn, *a):
-        return splits, []
+        return splits, mov
     database.run_db = run_db_extrato
     i = inter()
     i.followup = Follow()
@@ -132,7 +139,9 @@ async def extrato_dia():
     await cog.extrato_dia.callback(cog, i, 0, False)
     t = texto(capt[-1]) if capt and capt[-1] else ''
     checar('Loot bruto: **10,000,000 prata**' in t, f'loot do dia só do aprovado ({t[t.find("Loot"):][:60]})')
-    checar('Pago aos players: 5,000,000 prata' in t, 'pago aos players só do aprovado')
+    checar('Pago aos players: 4,999,998 prata' in t, 'pago aos players é a soma dos lançamentos de loot, só do aprovado')
+    # A marca mostrava o nome da coluna, em inglês (UX-9).
+    checar('⚠️ recusado' in t and 'rejected' not in t, f'o recusado sai marcado em português ({t[:200]!r})')
 
 
 async def tudo():

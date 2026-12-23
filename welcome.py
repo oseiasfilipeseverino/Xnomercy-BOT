@@ -11,14 +11,17 @@ from discord.ext import commands
 import config
 import database
 import permissions
-from permissions import is_financial
-from discord_utils import alertar_financeiro
+from permissions import SO_LIDERANCA, is_financial
+from discord_utils import BANCO_FORA, alertar_financeiro
 
 # Endereço do site. O valor que vale é o `site_url` do guild_config (dá pra
 # trocar sem deploy); isto aqui é só o socorro pra quando o banco não responde.
 # Ficava repetido em quatro lugares — na troca de domínio um deles escapava.
 SITE_PADRAO = 'https://xnomercy.com'
- 
+
+DM_FECHADA = ('❌ **{}** não recebe mensagem direta do bot. Peça para a pessoa liberar as mensagens diretas '
+              'na privacidade do servidor, ou teste com outra.')
+
  
 class WelcomeCog(commands.Cog):
     def __init__(self, bot):
@@ -41,7 +44,8 @@ class WelcomeCog(commands.Cog):
         if cargo is None:
             print(f'[cargo_entrada] cargo "{nome}" nao existe no servidor')
             await self._avisar_cargo_falhou(member.guild,
-                                            f'o cargo **{nome}** não existe no servidor')
+                                            f'o cargo **{nome}** não existe no servidor. '
+                                            'Escolha outro com `/configurar_cargo_entrada`.')
             return
 
         # O bot só consegue dar cargo ABAIXO do mais alto dele. Conferindo aqui,
@@ -65,7 +69,8 @@ class WelcomeCog(commands.Cog):
             print(f'[cargo_entrada] sem permissao pra dar "{nome}"')
             await self._avisar_cargo_falhou(
                 member.guild,
-                'falta a permissão **Gerenciar Cargos** pro bot.')
+                'o bot está sem a permissão **Gerenciar Cargos**. Dê essa permissão ao cargo dele em '
+                '**Configurações do Servidor → Cargos**.')
         except Exception as e:
             print(f'[cargo_entrada] {member.display_name}: {e!r}', file=sys.stderr)
 
@@ -82,7 +87,8 @@ class WelcomeCog(commands.Cog):
         await alertar_financeiro(
             guild, '⚠️ Cargo de entrada não aplicado',
             f'Quem está entrando no servidor NÃO está recebendo o cargo: {motivo}\n\n'
-            'Sem cargo, a pessoa não enxerga os canais e não consegue pedir ajuda.')
+            'Sem cargo, a pessoa não enxerga os canais e não consegue pedir ajuda. Depois de corrigir, '
+            'dê o cargo na mão para quem entrou nesse meio tempo.')
 
     # ── /configurar_cargo_entrada ─────────────────────────────────────────────
     @app_commands.command(
@@ -92,7 +98,7 @@ class WelcomeCog(commands.Cog):
     async def configurar_cargo_entrada(self, interaction: discord.Interaction,
                                        cargo: discord.Role):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
@@ -231,7 +237,7 @@ class WelcomeCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
         await database.run_db(database.set_config, 'goodbye_title', titulo)
         await database.run_db(database.set_config, 'goodbye_message', mensagem.replace('\\n', '\n'))
@@ -251,7 +257,7 @@ class WelcomeCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
         target = usuario or interaction.user
         title = await database.run_db(database.get_config, 'goodbye_title') or 'Até a próxima!'
@@ -274,8 +280,7 @@ class WelcomeCog(commands.Cog):
                 f'(No caso real, o Discord pode bloquear pra quem já saiu — ver /configurar_despedida.)',
                 ephemeral=True)
         except discord.Forbidden:
-            await interaction.followup.send(
-                f'❌ **{target.display_name}** bloqueou DMs ou não aceita mensagens de bots.', ephemeral=True)
+            await interaction.followup.send(DM_FECHADA.format(target.display_name), ephemeral=True)
         except Exception as e:
             print(f'[goodbye] {e}', file=sys.stderr)
             await interaction.followup.send('❌ Erro ao enviar a DM. Tente novamente.', ephemeral=True)
@@ -290,14 +295,16 @@ class WelcomeCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
  
         target = usuario or interaction.user
         cfg    = await database.run_db(database.get_welcome_config)
  
         if not cfg:
-            await interaction.followup.send('❌ Config não encontrada. Rode /setup primeiro.', ephemeral=True)
+            await interaction.followup.send(
+                '❌ Não achei a mensagem de boas-vindas. Tente de novo em instantes; se continuar, crie uma '
+                'com `/configurar_boas_vindas`.', ephemeral=True)
             return
  
         title   = cfg['title']
@@ -317,9 +324,7 @@ class WelcomeCog(commands.Cog):
                 f'✅ DM enviado para **{target.display_name}**!', ephemeral=True
             )
         except discord.Forbidden:
-            await interaction.followup.send(
-                f'❌ **{target.display_name}** bloqueou DMs ou não aceita mensagens de bots.', ephemeral=True
-            )
+            await interaction.followup.send(DM_FECHADA.format(target.display_name), ephemeral=True)
         except Exception as e:
             print(f'[welcome] {e}', file=sys.stderr)
             await interaction.followup.send('❌ Erro ao enviar a DM. Tente novamente.', ephemeral=True)
@@ -338,7 +343,7 @@ class WelcomeCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
  
         ch_id = str(canal.id) if canal else await database.run_db(database.get_config, 'channel_boas_vindas')
@@ -362,6 +367,7 @@ class WelcomeCog(commands.Cog):
         app_commands.Choice(name='⚡ Criar Evento',       value='channel_criar_evento'),
         app_commands.Choice(name='👊 Participar',         value='channel_participar'),
         app_commands.Choice(name='👋 Boas-vindas',        value='channel_boas_vindas'),
+        app_commands.Choice(name='🗄️ Cópia do banco',     value='channel_backup'),
     ])
     async def configurar_canal(self, interaction: discord.Interaction, funcao: str, canal: discord.TextChannel):
         # defer antes de tudo: as consultas abaixo passam pelo run_db (nao
@@ -370,7 +376,7 @@ class WelcomeCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
  
         await database.run_db(database.set_config, funcao, str(canal.id))
@@ -383,6 +389,7 @@ class WelcomeCog(commands.Cog):
             'channel_criar_evento':    '⚡ Criar Evento',
             'channel_participar':      '👊 Participar',
             'channel_boas_vindas':     '👋 Boas-vindas',
+            'channel_backup':          '🗄️ Cópia do banco',
         }
  
         await interaction.followup.send(
@@ -410,7 +417,7 @@ class WelcomeCog(commands.Cog):
     )
     async def configurar_permissao(self, interaction: discord.Interaction, acao: str, permissao: str, cargo: discord.Role):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
  
         await interaction.response.defer(ephemeral=True)
@@ -418,6 +425,21 @@ class WelcomeCog(commands.Cog):
             await database.run_db(database.add_permission_role, permissao, cargo.name)
             msg = f'✅ **{cargo.name}** adicionado à permissão **{permissao}**!'
         else:
+            # Sem ninguém no Financeiro, nenhum comando da liderança funciona mais, nem
+            # este. O restart devolvia o cargo padrão; desde o SEG-16 não devolve.
+            if permissao == 'financial':
+                atuais = await database.run_db(database.get_permission_roles, 'financial')
+                if atuais is None:
+                    await interaction.followup.send(
+                        '❌ Não consegui ler as permissões agora. Nada mudou: tente de novo em instantes.',
+                        ephemeral=True)
+                    return
+                if set(atuais) <= {cargo.name}:
+                    await interaction.followup.send(
+                        f'❌ **{cargo.name}** é o último cargo do Financeiro. Sem ele, ninguém mais usa os comandos '
+                        'da liderança. Primeiro ponha outro cargo com `/configurar_permissao` e depois tire este.',
+                        ephemeral=True)
+                    return
             await database.run_db(database.remove_permission_role, permissao, cargo.name)
             msg = f'✅ **{cargo.name}** removido da permissão **{permissao}**!'
 
@@ -437,10 +459,13 @@ class WelcomeCog(commands.Cog):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
  
         all_perms = await database.run_db(database.get_all_permissions)
+        if all_perms is None:
+            await interaction.followup.send(BANCO_FORA, ephemeral=True)
+            return
         embed = discord.Embed(title='⚙️ Permissões Configuradas', color=cores.OURO)
  
         labels = {

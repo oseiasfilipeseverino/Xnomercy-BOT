@@ -62,8 +62,9 @@ class WeeklyReportCog(commands.Cog):
             ('top_participants', f'SELECT username, COUNT(DISTINCT scheduled_event_id) AS events '
                                  f'FROM slot_assignments WHERE {d("assigned_at")} > {semana} '
                                  f'GROUP BY username ORDER BY events DESC LIMIT 5'),
-            ('top_debtors', "SELECT player, SUM(amount) AS balance FROM energy_records "
-                            "WHERE LOWER(player) != 'gayzaoviadao' GROUP BY player "
+            # Mesma conta da cobrança (energy_notifications): maiúscula não separa ninguém (BUG-D3).
+            ('top_debtors', "SELECT mode() WITHIN GROUP (ORDER BY player), SUM(amount) AS balance FROM energy_records "
+                            "WHERE LOWER(player) != 'gayzaoviadao' GROUP BY LOWER(player) "
                             "HAVING SUM(amount) < 0 ORDER BY SUM(amount) ASC LIMIT 500"),   # filtra membros abaixo
             ('transacoes', f'SELECT COUNT(*), COALESCE(SUM(ABS(amount)),0) FROM transactions '
                            f'WHERE {d("created_at")} > {semana}'),
@@ -73,7 +74,8 @@ class WeeklyReportCog(commands.Cog):
         """Coleta estatísticas da semana. Roda no executor do banco (run_db).
 
         Cada estatística isolada: a que falhar vira None e o relatório mostra
-        "indisponível" nela — nunca um zero que parece dado real."""
+        "indisponível" nela — nunca um zero que parece dado real. Conexão que caiu
+        levanta: as seguintes sairiam todas "indisponível", com a semana dada por enviada."""
         stats = {}
         conn = database.get_connection()
         try:
@@ -84,10 +86,9 @@ class WeeklyReportCog(commands.Cog):
                     linhas = c.fetchall()
                 except Exception as e:
                     print(f'[weekly_report] {nome} indisponivel: {e}', file=sys.stderr)
-                    try:
-                        conn.rollback()   # transação abortada recusa a próxima consulta
-                    except Exception:
-                        pass
+                    if getattr(conn, '_morta', False):
+                        raise      # a conexão caiu: sem relatório agora, a próxima hora tenta de novo
+                    database.desfazer(conn)   # transação abortada recusa a próxima consulta
                     linhas = None
                 if nome == 'saldos':
                     stats['members_with_balance'] = linhas[0][0] if linhas else None

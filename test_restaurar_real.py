@@ -100,7 +100,7 @@ for s in ("INSERT INTO players(discord_id,username,balance,total_earned) VALUES 
           "INSERT INTO scheduled_events(title,channel_id,slots,scheduled_time,status,created_by) VALUES ('Antigo','1','[]','2026-01-01T00:00','pending_post','x'),('Vale','1','[]','2026-01-01T00:00','waiting','x')",
           # BUG-E1: regear, advertências e a fila de registro também voltam.
           "INSERT INTO advertencias(player,motivo) VALUES ('Ana','faltou na CTA')",
-          "INSERT INTO advertencia_fila(nicks,motivo,status) VALUES ('Ana','na fila','pendente'),('Bruno','já foi','feito')",
+          "INSERT INTO advertencia_fila(nicks,motivo,status) VALUES ('Ana','na fila','pendente'),('Bruno','já foi','feito'),('Carla','no meio','enviando')",
           "INSERT INTO regear_pedidos(channel_id,discord_id,username,status) VALUES ('500','1','Ana','aprovado')",
           "INSERT INTO regear_itens(pedido_id,tipo,titulo,tier,morte_id) VALUES (1,'build','x',8,555)",
           "INSERT INTO regear_compra_marca(item_id,idx,unidade,marcado_por) VALUES (1,0,0,'Bruno')",
@@ -140,7 +140,7 @@ checar(q('dest_bk', "SELECT value FROM site_config WHERE key='broadcast_pending'
 est = dict(q('dest_bk', 'SELECT title, status FROM scheduled_events'))
 checar(est == {'Antigo': 'finished', 'Vale': 'waiting'}, f'evento esperando o bot é desarmado, o resto fica ({est})')
 fila = dict(q('dest_bk', 'SELECT motivo, status FROM advertencia_fila'))
-checar(fila == {'na fila': 'desarmado', 'já foi': 'feito'},
+checar(fila == {'na fila': 'desarmado', 'já foi': 'feito', 'no meio': 'desarmado'},
        f'advertência que estava na fila não manda DM de novo ({fila})')
 checar('advertência' in p.stdout and 'na fila' in p.stdout, 'e o script avisa qual foi desarmada')
 

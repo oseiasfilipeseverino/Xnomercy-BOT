@@ -41,6 +41,17 @@ R.db.registro_fila_add = _add
 R.db.registro_fila_listar = lambda: list(fila.values())
 R.db.registro_fila_tirar = lambda d: fila.pop(d, None)
 R.db.get_config = lambda k: ''
+vinculos = {}
+vinculos_fora = [False]
+
+
+def _vinculados():
+    if vinculos_fora[0]:
+        raise RuntimeError('banco fora')
+    return dict(vinculos)
+
+R.db.personagens_vinculados = _vinculados
+R.db.vincular_personagem = lambda d, nome: vinculos.update({d: nome})
 R.permissions.can_see_recruit_tickets = lambda u: True
 
 resposta = {}          # nick -> player | False; ausente = API fora
@@ -130,8 +141,16 @@ async def main():
 
     resposta['Novato'] = na_guild('Novato')
     resposta['Alvo'] = {'Name': 'Alvo', 'GuildName': 'Outra'}
+    vinculos_fora[0] = True
+    try:
+        await cog._processar_fila()
+    except RuntimeError:
+        pass
+    checar(len(fila) == 2 and not novato.roles, 'sem ler quem é quem, ninguém sai da fila')
+    vinculos_fora[0] = False
     await cog._processar_fila()
     checar(not fila, 'API voltou: a fila esvazia')
+    checar(vinculos == {'10': 'Novato', '11': 'Alvo'}, f'a fila também grava quem é quem ({vinculos})')
     checar(novato.nick == '[NM] Novato' and [r.name for r in novato.roles] == ['Membro'],
            'quem pediu ganha Membro e o nick')
     checar(alvo.nick == '[NM] Alvo' and 'Outra' in canal.msgs[-1],

@@ -46,10 +46,16 @@ def _db():
     try:
         yield conn
     finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+        _fechar(conn)
+
+
+def _fechar(conn):
+    """Fecha sem levantar (igual ao database.fechar; este módulo não importa o database)."""
+    try:
+        conn.close()
+    except Exception:
+        pass   # já estava caída
+
 
 def _init_table():
     """Cria a tabela prices_cache se não existir."""
@@ -128,8 +134,7 @@ def _init_table():
     except Exception as e:
         print(f'[price_updater] Erro ao criar tabela: {e}', file=sys.stderr)
     finally:
-        try: conn.close()
-        except Exception: pass
+        _fechar(conn)
 
 _SQL_PRECOS_INICIO = '''INSERT INTO prices_cache
        (item_id, city, quality, sell_min, sell_max, buy_max, date_sell, updated_at)
@@ -208,18 +213,13 @@ def _save_prices(prices_data, conn=None, contagem=None):
         conn.commit()
         return len(rows)
     except Exception as e:
-        print(f'[price_updater] Erro ao salvar: {e}', file=sys.stderr)
-        try:
-            conn.rollback()
-        except Exception:
-            pass
         if not propria:
-            raise   # o ciclo descarta a conexão e abre outra
+            raise   # o ciclo anota, descarta a conexão e abre outra
+        print(f'[price_updater] Erro ao salvar: {e}', file=sys.stderr)
         return 0
     finally:
         if propria:
-            try: conn.close()
-            except Exception: pass
+            _fechar(conn)   # sem commit: fechar já desfaz
 
 # ── Configuração AODP Americas ─────────────────────────────────────────────────
 AODP      = 'https://west.albion-online-data.com/api/v2/stats/prices/'
@@ -236,12 +236,9 @@ DELAY_BETWEEN    = 0.4   # segundos entre requests (~150 req/min, seguro)
 INTERVAL_MINUTES = 30    # atualização a cada 30 minutos
 
 # ── Lista de todos os itens a cachear ─────────────────────────────────────────
-def _gen(bases, tiers, encs=None):
-    encs = encs or [0]
-    return [
-        f'T{t}_{b}' + (f'@{e}' if e > 0 else '')
-        for t in tiers for b in bases for e in encs
-    ]
+def _gen(bases, tiers, encs=(0,)):
+    return [f'T{t}_{b}' + (f'@{e}' if e > 0 else '')
+            for t in tiers for b in bases for e in encs]
 
 ALL_ITEMS = list(dict.fromkeys(
     # Armas T4-T8 (base + enc 1,2,3)
@@ -507,13 +504,12 @@ def _get_demand_items(limit=200):
     fixo — entram no scan da rodada (teto de 200 pra rodada não crescer sem
     controle; os mais consultados vêm primeiro)."""
     try:
-        conn = _get_conn()
-        c = conn.cursor()
-        c.execute('''SELECT item_id FROM price_demand
-                     WHERE requested_at > NOW() - INTERVAL '7 days'
-                     ORDER BY hits DESC, requested_at DESC LIMIT %s''', (limit,))
-        rows = c.fetchall()
-        conn.close()
+        with _db() as conn:
+            c = conn.cursor()
+            c.execute('''SELECT item_id FROM price_demand
+                         WHERE requested_at > NOW() - INTERVAL '7 days'
+                         ORDER BY hits DESC, requested_at DESC LIMIT %s''', (limit,))
+            rows = c.fetchall()
         known = set(ALL_ITEMS)
         return [r[0] for r in rows if r[0] not in known]
     except Exception as e:
@@ -563,11 +559,11 @@ async def update_prices_once(bot=None):
                         try:
                             saved = await loop.run_in_executor(
                                 None, lambda d=data, k=conn: _save_prices(d, k, contagem))
-                        except Exception:
+                        except Exception as e:
                             # conexão suspeita: descarta, o próximo chunk abre outra
                             errors += 1
-                            with contextlib.suppress(Exception):
-                                conn.close()
+                            print(f'[price_updater] Erro ao salvar o chunk {i//CHUNK_SIZE+1}: {e!r}', file=sys.stderr)
+                            _fechar(conn)
                             conn = None
                             saved = 0
                         total_rows += saved
@@ -583,8 +579,7 @@ async def update_prices_once(bot=None):
             await asyncio.sleep(DELAY_BETWEEN)
     finally:
         if conn is not None:
-            with contextlib.suppress(Exception):
-                conn.close()
+            _fechar(conn)
 
     elapsed = time.time() - start
     print(f'[price_updater] Concluído: {total_rows} registros ({contagem["gravadas"]} mudaram), '

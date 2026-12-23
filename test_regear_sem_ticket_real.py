@@ -1,6 +1,6 @@
 """Regear devolvido sem ticket não é cancelado pela limpeza (24/11/2026).
 
-Bemdotado #130: pago com o ticket apagado. No site, "Voltar pro baú (ticket
+Pedido #130: pago com o ticket apagado. No site, "Voltar pro baú (ticket
 apagado)" põe o pedido de volta em 'aprovado' com sem_ticket=TRUE. A limpeza de
 órfãos (pagos_no_site, a cada 20s) cancelava todo aprovado sem ticket aberto —
 desfazia o "Voltar pro baú" em 20 segundos. E o Pago no site de pedido sem
@@ -37,9 +37,15 @@ c.execute("SELECT 1 FROM information_schema.columns WHERE table_name='regear_ped
 checar(c.fetchone() is not None, 'init_tabelas cria a coluna sem_ticket')
 c.execute("DELETE FROM regear_pedidos WHERE discord_id LIKE '9991%'")
 c.execute("INSERT INTO regear_pedidos (channel_id, discord_id, username, status, sem_ticket) VALUES "
-          "('77001', '99911', 'Bemdotado', 'aprovado', TRUE), "
-          "('77002', '99912', 'Esquecido', 'aprovado', FALSE) RETURNING id")
+          "('77001', '99911', 'Fulano', 'aprovado', TRUE), "
+          "('77002', '99912', 'Esquecido', 'aprovado', FALSE), "
+          "('77003', '99913', 'Reaberto', 'aprovado', TRUE) RETURNING id")
 ids = [r[0] for r in c.fetchall()]
+# 77003: marcado "sem ticket" (no site o botão aparece em todo pago), mas o ticket
+# existe e está aberto. A marca tem que sair (BUG-R8).
+c.execute("DELETE FROM tickets WHERE channel_id='77003'")
+c.execute("INSERT INTO tickets (channel_id, discord_id, username, ticket_type, status) "
+          "VALUES ('77003', '99913', 'Reaberto', 'regear', 'open')")
 conn.commit()
 database.release(conn)
 
@@ -61,15 +67,24 @@ cog = cog or cls.__new__(cls)
 async def _nao_existe(cid):
     raise regear.discord.NotFound(types.SimpleNamespace(status=404, reason='x'), 'sumiu')
 
-cog.bot = types.SimpleNamespace(get_channel=lambda cid: None, fetch_channel=_nao_existe, guilds=[])
+cog.bot = types.SimpleNamespace(get_channel=lambda cid: types.SimpleNamespace() if cid == 77003 else None,
+                                fetch_channel=_nao_existe, guilds=[])
 asyncio.run(cog._limpar_orfaos())
 conn = database.get_connection()
 c = conn.cursor()
-c.execute("SELECT channel_id, status FROM regear_pedidos WHERE discord_id LIKE '9991%' ORDER BY channel_id")
-st = dict(c.fetchall())
+c.execute("SELECT channel_id, status, sem_ticket FROM regear_pedidos WHERE discord_id LIKE '9991%' "
+          "ORDER BY channel_id")
+linhas = c.fetchall()
+st = {canal: s for canal, s, _ in linhas}
+marca = {canal: m for canal, _, m in linhas}
+c.execute("DELETE FROM tickets WHERE channel_id='77003'")
+conn.commit()
 database.release(conn)
 checar(st.get('77001') == 'aprovado', f'depois da limpeza o sem ticket continua aprovado ({st})')
 checar(st.get('77002') == 'cancelado', 'e o aprovado de ticket apagado comum é cancelado')
+checar(marca.get('77001') is True, 'ticket apagado de verdade: a marca "sem ticket" fica')
+checar(st.get('77003') == 'aprovado' and marca.get('77003') is False,
+       f'ticket aberto: a marca "sem ticket" sai e o pedido segue aprovado (BUG-R8) ({st}, {marca})')
 
 # Pago no site sem ticket: aviso no canal de logs e DM, sem tentar o ticket.
 logs, dms = [], []
@@ -91,9 +106,9 @@ async def dm(*a, **kw):
     dms.append(a)
 
 guild = types.SimpleNamespace(get_member=lambda i: types.SimpleNamespace(send=dm))
-pedido = {'id': ids[0], 'discord_id': '99911', 'username': 'Bemdotado', 'pago_por': 'Gay'}
-asyncio.run(regear.avisar_pago_sem_ticket(guild, pedido, 'Gay (site)'))
-checar(logs and 'sem ticket' in logs[0] and 'Bemdotado' in logs[0], f'avisa no canal de logs ({logs})')
+pedido = {'id': ids[0], 'discord_id': '99911', 'username': 'Fulano', 'pago_por': 'Lider'}
+asyncio.run(regear.avisar_pago_sem_ticket(guild, pedido, 'Lider (site)'))
+checar(logs and 'sem ticket' in logs[0] and 'Fulano' in logs[0], f'avisa no canal de logs ({logs})')
 checar(len(dms) == 1, 'manda a DM pro player')
 
 conn = database.get_connection()

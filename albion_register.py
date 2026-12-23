@@ -21,7 +21,7 @@ from typing import Optional
 import config
 import database as db
 import permissions
-from discord_utils import cortar, enviar_embed, LIM_CAMPO, LIM_NOME_CAMPO
+from discord_utils import cortar, enviar_embed, sem_derrubar, LIM_CAMPO, LIM_NOME_CAMPO
 
 # ── Configuração ───────────────────────────────────────────────────────────────
 ALBION_API      = 'https://gameinfo.albiononline.com/api/gameinfo'
@@ -91,7 +91,7 @@ def _url_membros():
 
 def _diagnostico_completo():
     """Roda todas as sondagens. SÍNCRONO — chamar via run_in_executor."""
-    alvo = ALBION_API + '/search?q=Criminouso'
+    alvo = ALBION_API + '/search?q=' + GUILD_NAME
     navegador = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
                  '(KHTML, like Gecko) Chrome/126.0 Safari/537.36')
     return [
@@ -209,8 +209,8 @@ def _search_player(nick):
 def _melhor_homonimo(candidatos, nick):
     """Varios personagens com o mesmo nome (so muda maiuscula): qual e' o certo.
 
-    17/10/2026: a busca por "Golldden" devolveu CINCO personagens (contas
-    antigas/renomeadas); so o "GOLLDDEN" esta na XnoMercy. O bot pegava o
+    17/10/2026: a busca por "Ferrugem" devolveu CINCO personagens (contas
+    antigas/renomeadas); so o "FERRUGEM" esta na XnoMercy. O bot pegava o
     primeiro da lista, um sem guild, e o registro dizia "Sem guild" pra um
     membro da guild. Ordem: na XnoMercy > mesma grafia digitada > com alguma
     guild > mais fama de kill (conta em uso).
@@ -240,20 +240,22 @@ def _nome_albion_do_apelido(apelido):
     return achou.group(0).lower() if achou else ''
 
 
-def _quem_ja_usa(guild, player_name, autor):
-    """Outro membro do servidor cujo apelido já é esse personagem, ou None."""
+def _quem_ja_usa(guild, player_name, autor, vinculos):
+    """Outro membro do servidor que já é esse personagem no registro ou no apelido, ou None."""
     alvo = player_name.lower()
     for m in guild.members:
         if m.id != autor.id and not getattr(m, 'bot', False) \
-                and _nome_albion_do_apelido(m.nick or m.display_name) == alvo:
+                and alvo in (vinculos.get(str(m.id), '').lower(),
+                             _nome_albion_do_apelido(m.nick or m.display_name)):
             return m
     return None
 
 
 async def _apply_member(member, guild, player_name, reason):
     """
-    Aplica o registro: remove Forasteiro, adiciona Membro, muda nick para [NM] Nome.
-    Retorna (ok: bool, erro: str).
+    Aplica o registro: remove Forasteiro, adiciona Membro, muda nick para [NM] Nome
+    e grava o vínculo Discord -> personagem.
+    Retorna (ok: bool, erro: str): o erro já diz à pessoa o que fazer; o técnico vai para o log.
     """
     try:
         membro_role     = discord.utils.get(guild.roles, name=ROLE_MEMBRO)
@@ -271,23 +273,29 @@ async def _apply_member(member, guild, player_name, reason):
         except discord.Forbidden:
             pass   # Dono do servidor — bot não pode mudar nick, ok
 
+        try:
+            await db.run_db(db.vincular_personagem, str(member.id), player_name)
+        except Exception as e:
+            # O cargo já foi dado: não desfaz. O auto-purge grava no próximo ciclo.
+            print(f'[albion_register] vínculo de {player_name} não gravado: {e!r}', file=sys.stderr)
+
         return True, ''
-    except discord.Forbidden:
-        return False, 'Sem permissão para alterar cargos deste usuário.'
+    except discord.Forbidden as e:
+        print(f'[albion_register] sem permissão para registrar {player_name}: {e!r}', file=sys.stderr)
+        return False, ('O Discord não deixou o bot mexer nos cargos. Avise a liderança: o cargo do bot '
+                       f'precisa ficar acima do cargo **{ROLE_MEMBRO}** na lista de cargos do servidor.')
     except Exception as e:
-        return False, str(e)
+        print(f'[albion_register] erro ao registrar {player_name}: {e!r}', file=sys.stderr)
+        return False, 'O Discord deu erro ao dar o cargo. Tente de novo; se continuar, avise a liderança.'
 
 
 async def _log(guild, embed):
     """Envia log no canal configurado."""
-    try:
-        ch_id = db.get_config('channel_logs')
-        if ch_id:
-            ch = guild.get_channel(int(ch_id))
-            if ch:
-                await ch.send(embed=embed)
-    except Exception:
-        pass
+    with sem_derrubar('albion_register: canal de logs'):
+        ch_id = await db.run_db(db.get_config, 'channel_logs')
+        ch = guild.get_channel(int(ch_id)) if ch_id else None
+        if ch:
+            await ch.send(embed=embed)
 
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
@@ -320,7 +328,7 @@ class AlbionRegister(commands.Cog):
             return
         await canal.send(texto)
 
-    async def _resolver_item(self, guild, item, player):
+    async def _resolver_item(self, guild, item, player, vinculos):
         """Conclui um pedido da fila com a resposta da API. Mesmas regras dos comandos."""
         membro = guild.get_member(int(item['discord_id']))
         if membro is None:
@@ -331,7 +339,8 @@ class AlbionRegister(commands.Cog):
 
         if not player:
             await self._avisar_fila(guild, item, '❌ ' + marca + ': o registro na fila não foi '
-                                    'feito. **' + item['nick'] + '** não existe no servidor Americas.')
+                                    'feito. **' + item['nick'] + '** não existe no servidor Americas. Confira o nick '
+                                    'e use `' + ('/albion_register' if autor else '/registrar') + '` de novo.')
             return
 
         nome = player.get('Name', item['nick'])
@@ -339,11 +348,12 @@ class AlbionRegister(commands.Cog):
         if autor and not ok_guild:
             await self._avisar_fila(guild, item, '❌ ' + marca + ': o registro na fila não foi feito. '
                                     '**' + nome + '** não está na guild **XnoMercy** '
-                                    '(guild atual: **' + (gname or 'Nenhuma') + '**).')
+                                    '(guild atual: **' + (gname or 'Nenhuma') + '**). Entre na guild no '
+                                    'Albion e use `/albion_register` de novo.')
             return
         if autor:
             # Mesma trava do /albion_register (B-02): na fila ninguém olha na hora.
-            dono = _quem_ja_usa(guild, nome, membro)
+            dono = _quem_ja_usa(guild, nome, membro, vinculos)
             if dono is not None:
                 await self._avisar_fila(guild, item, '⚠️ ' + marca + ': **' + nome + '** já está '
                                         'registrado para outra conta. Chame alguém da staff.')
@@ -356,7 +366,7 @@ class AlbionRegister(commands.Cog):
 
         ok, err = await _apply_member(membro, guild, nome, 'Registro da fila: ' + nome)
         if not ok:
-            await self._avisar_fila(guild, item, '❌ ' + marca + ': o registro na fila falhou: ' + err)
+            await self._avisar_fila(guild, item, '❌ ' + marca + ': o registro na fila falhou. ' + err)
             return
 
         embed = discord.Embed(title='✅ Membro Registrado (fila)', color=cores.VERDE)
@@ -380,11 +390,13 @@ class AlbionRegister(commands.Cog):
             if guild is None:
                 print(f'[albion_register] fila: servidor indisponivel ({item["nick"]})', flush=True)
                 continue
+            # Lê antes de tirar da fila: com o banco fora, o pedido fica pro próximo ciclo.
+            vinculos = await db.run_db(db.personagens_vinculados)
             # Tira antes de aplicar: se o aviso falhar, um pedido repetido a cada
             # ciclo seria pior que um aviso perdido, e o registro já foi resolvido.
             await db.run_db(db.registro_fila_tirar, item['discord_id'])
             try:
-                await self._resolver_item(guild, item, player)
+                await self._resolver_item(guild, item, player, vinculos)
             except Exception as e:
                 print(f'[albion_register] fila: erro em {item["nick"]}: {e!r}', flush=True, file=sys.stderr)
 
@@ -439,7 +451,7 @@ class AlbionRegister(commands.Cog):
 
         if not player:
             await interaction.followup.send(
-                '❌ Jogador **' + nick + '** não encontrado no servidor Americas.\n'
+                '❌ Player **' + nick + '** não encontrado no servidor Americas.\n'
                 '> Verifique o nick (letras maiúsculas e minúsculas importam).',
                 ephemeral=True)
             return
@@ -460,7 +472,8 @@ class AlbionRegister(commands.Cog):
         # um membro (até do líder) e ganhava o cargo Membro e o "[NM] Nick"
         # (revisão de 29/10, B-02). Se outra conta do servidor já usa esse
         # personagem, para e manda pra staff, que tem o /registrar.
-        dono = _quem_ja_usa(interaction.guild, player_name, interaction.user)
+        vinculos = await db.run_db(db.personagens_vinculados)
+        dono = _quem_ja_usa(interaction.guild, player_name, interaction.user, vinculos)
         if dono is not None:
             await interaction.followup.send(
                 '⚠️ O personagem **' + player_name + '** já está registrado para outra conta '
@@ -479,7 +492,7 @@ class AlbionRegister(commands.Cog):
             'Auto-registro Albion: ' + player_name)
 
         if not ok:
-            await interaction.followup.send('❌ Erro: ' + err, ephemeral=True)
+            await interaction.followup.send('❌ O registro não foi concluído. ' + err, ephemeral=True)
             return
 
         embed = discord.Embed(title='✅ Membro Registrado', color=cores.VERDE)
@@ -502,7 +515,8 @@ class AlbionRegister(commands.Cog):
         try:
             await interaction.channel.send(texto)
             await interaction.followup.send('✅ Pronto!', ephemeral=True)
-        except Exception:
+        except Exception as e:
+            print(f'[albion_register] a confirmação não saiu no canal: {e!r}', file=sys.stderr)
             await interaction.followup.send(texto, ephemeral=True)
 
     # ── /registrar ────────────────────────────────────────────────────────────
@@ -512,7 +526,7 @@ class AlbionRegister(commands.Cog):
     )
     @app_commands.describe(
         usuario='Membro do Discord a ser registrado',
-        nick='Nick exato do jogador no Albion Online'
+        nick='Nick exato do player no Albion Online'
     )
     async def registrar(self, interaction: discord.Interaction,
                         usuario: discord.Member, nick: str):
@@ -523,7 +537,8 @@ class AlbionRegister(commands.Cog):
         # mudança.
         if not permissions.can_see_recruit_tickets(interaction.user):
             await interaction.response.send_message(
-                '❌ Sem permissão. Apenas quem tem acesso a tickets de recrutamento pode usar `/registrar`.',
+                '❌ Só quem atende os tickets de recrutamento pode usar `/registrar`. Peça para um '
+                'Recrutador ou para a staff.',
                 ephemeral=True)
             return
 
@@ -549,7 +564,8 @@ class AlbionRegister(commands.Cog):
 
         if not player:
             await interaction.followup.send(
-                '❌ Jogador **' + nick + '** não encontrado no servidor Americas.',
+                '❌ Player **' + nick + '** não encontrado no servidor Americas.\n'
+                '> Verifique o nick (letras maiúsculas e minúsculas importam).',
                 ephemeral=True)
             return
 
@@ -562,7 +578,7 @@ class AlbionRegister(commands.Cog):
             'Registro manual por ' + interaction.user.name + ': ' + player_name)
 
         if not ok:
-            await interaction.followup.send('❌ Erro: ' + err, ephemeral=True)
+            await interaction.followup.send('❌ O registro não foi concluído. ' + err, ephemeral=True)
             return
 
         guild_status = (
@@ -593,7 +609,7 @@ class AlbionRegister(commands.Cog):
     async def diag_albion(self, interaction: discord.Interaction):
         if not permissions.is_financial(interaction.user):
             await interaction.response.send_message(
-                '❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+                permissions.SO_LIDERANCA, ephemeral=True)
             return
 
         # São até 5 pedidos com timeout de 25s cada. Deferir dá 15 minutos; sem

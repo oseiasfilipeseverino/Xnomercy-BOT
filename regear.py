@@ -24,6 +24,7 @@ import asyncio
 import json
 import re
 import sys
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 import discord
@@ -34,9 +35,9 @@ from discord.ext import commands, tasks
 import config
 import cores
 import database
-from discord_utils import SEM_MENCOES, cortar, log_channel
+from discord_utils import DM_FECHADA, SEM_MENCOES, cortar, log_channel, sem_derrubar
 from permissions import has_permission
-from view_utils import LoggedView
+from view_utils import LoggedModal, LoggedView
 
 AODP = 'https://west.albion-online-data.com/api/v2/stats/prices/'
 CIDADE = 'Lymhurst'
@@ -126,6 +127,11 @@ def itens_da_build(items_json, tier, enc):
         if not isinstance(it, dict):
             continue
         iid = it.get('item_id') or ''
+        if slot == 'off_hand' and (partes(iid) or (0, ''))[1].startswith('2H_'):
+            # Arma de duas mãos repetida na off-hand (7 builds do site, 12/2026):
+            # não há off-hand para comprar. Como texto, a busca do catálogo a
+            # transformava numa segunda arma na compra.
+            continue
         certo = corrigir_slot(slot, iid) if iid and partes(iid) else None
         if certo:
             saida.append({'slot': slot, 'rotulo': rotulo,
@@ -344,12 +350,51 @@ def variacoes_de_busca(texto):
     return saida
 
 
+def _normal(texto):
+    """Minúsculo, sem acento e com hífen virando espaço: "Quebra-reino" = "quebra reino"."""
+    s = unicodedata.normalize('NFKD', (texto or '').lower().replace('-', ' '))
+    return ' '.join(''.join(ch for ch in s if not unicodedata.combining(ch)).split())
+
+
+def _base_do_item(uid):
+    """T8_MAIN_MACE_HELL@2 -> MAIN_MACE_HELL: o mesmo item em qualquer tier."""
+    return re.sub(r'^T\d+_', '', (uid or '').split('@')[0])
+
+
+def escolher_item(texto, linhas):
+    """O item que o nome digitado quer dizer, sem chutar (BUG-R2, revisão de 12/2026).
+
+    `linhas` são (unique_name, nome, ...) do catálogo, na ordem da busca e já só
+    as que servem. Devolve ('ok', unique_name), ('ambiguo', [um nome por item]) ou
+    ('nada', None). Nome exato (o do jogo tem o título do tier: "Maça do Ancião")
+    ou o código do item escolhe; se não, o que começa igual; e 2 ou mais itens
+    diferentes ficam para alguém escolher. Antes, "Maça" virava a comum, e não a
+    de Íncubo. Mesma regra do site (db.escolher_item)."""
+    if not linhas:
+        return ('nada', None)
+    alvo = _normal(texto)
+    exatas = [l for l in linhas if alvo in (_normal(l[1]), l[0].lower(), _base_do_item(l[0]).lower())]
+    if exatas:
+        return ('ok', exatas[0][0])
+    grupo = [l for l in linhas if _normal(l[1]).startswith(alvo)] or linhas
+    itens = {}
+    for l in grupo:
+        itens.setdefault(_base_do_item(l[0]), l)
+    if len(itens) == 1:
+        return ('ok', next(iter(itens.values()))[0])
+    return ('ambiguo', [l[1] for l in itens.values()])
+
+
 def _buscar_no_catalogo(texto):
+    """unique_name da peça digitada, ou None (não achou, ou serve para mais de um
+    item: fica digitada para a staff escolher)."""
     from market import _search_items
     for tentativa in variacoes_de_busca(texto):
-        for r in _search_items(tentativa, 10):
-            if partes(r[0]):
-                return r[0]
+        r = escolher_item(tentativa, [x for x in _search_items(tentativa, 40) or [] if partes(x[0])])
+        if r[0] == 'ok':
+            return r[1]
+        if r[0] == 'ambiguo':
+            return None   # a variação mais solta só acharia mais itens
     return None
 
 
@@ -357,6 +402,41 @@ def precisa_resolver(x):
     """Entrada digitada que ainda vale procurar. Só 'não entra no regear' é
     definitivo — o 'tentado' antigo (de antes de 17/11) prendia peça boa."""
     return not x.get('item_id') and not (x.get('tentado') and 'não entra no regear' in (x.get('nome') or ''))
+
+
+def _chave_peca(p):
+    """O que faz duas entradas da compra serem a mesma peça: o item do jogo (com
+    tier e encantamento) ou, na digitada, o nome e o tier."""
+    if p.get('item_id'):
+        return ('id', p['item_id'])
+    return ('nome', (p.get('nome') or '').strip().lower(), str(p.get('tier', '')))
+
+
+def remapear_marcas(c, item_id, antes, depois):
+    """Leva as marcas de compra (feitas no site, por posição na compra) para a
+    posição nova de cada peça (BUG-R3). A peça que sumiu, como a digitada que
+    virou duas, perde a marca. Mesma regra do site (db.remapear_marcas). A tabela
+    é do site: sem ela, não há marca para levar."""
+    c.execute("SELECT to_regclass('regear_compra_marca')")
+    if c.fetchone()[0] is None:
+        return
+    livres = {}
+    for j, p in enumerate(depois):
+        livres.setdefault(_chave_peca(p), []).append(j)
+    destino = {}
+    for i, p in enumerate(antes):
+        fila = livres.get(_chave_peca(p))
+        if fila:
+            destino[i] = fila.pop(0)
+    c.execute('SELECT idx, unidade, marcado_por, marcado_em FROM regear_compra_marca WHERE item_id=%s',
+              (item_id,))
+    marcas = c.fetchall()
+    c.execute('DELETE FROM regear_compra_marca WHERE item_id=%s', (item_id,))
+    for idx, unidade, por, em in marcas:
+        j = destino.get(idx)
+        if j is not None and unidade < int(depois[j].get('qtd') or 1):
+            c.execute('INSERT INTO regear_compra_marca (item_id, idx, unidade, marcado_por, marcado_em) '
+                      'VALUES (%s, %s, %s, %s, %s)', (item_id, j, unidade, por, em))
 
 
 def resolver_digitados():
@@ -385,9 +465,15 @@ def resolver_digitados():
                         x['nome'] = nomes.get(x['item_id']) or x['nome']
             nao_achados += [x['nome'] for x in nova if precisa_resolver(x)]
             if nova != compra:
-                c.execute("UPDATE regear_itens SET compra_json=%s WHERE id=%s",
-                          (json.dumps(nova, ensure_ascii=False), iid))
-                mudou += 1
+                # Só grava se a lista ainda é a que foi lida: a staff pode ter salvo
+                # no site durante a busca no catálogo, e o bot gravava por cima
+                # (BUG-R9, revisão de dezembro). Esse item fica para a próxima rodada.
+                c.execute("UPDATE regear_itens SET compra_json=%s WHERE id=%s "
+                          "AND compra_json IS NOT DISTINCT FROM %s",
+                          (json.dumps(nova, ensure_ascii=False), iid, compra_json))
+                if c.rowcount:
+                    remapear_marcas(c, iid, compra, nova)
+                    mudou += 1
         conn.commit()
         return mudou, nao_achados
     except Exception:
@@ -414,7 +500,8 @@ def calcular_compra(item, precos, nomes):
     qtd = item['qtd'] or 1
     for it in json.loads(item['itens_json'] or '[]'):
         if not it.get('item_id'):
-            compra.append({'item_id': '', 'nome': it['nome'], 'tier': fmt_tier(item['tier'], item['enc']),
+            # Peça digitada com tier próprio: a do "8.0 + upgrade" é 8.1 (BUG-R7).
+            compra.append({'item_id': '', 'nome': it['nome'], 'tier': it.get('tier') or fmt_tier(item['tier'], item['enc']),
                            'preco': 0, 'qtd': qtd})
             continue
         # Tier da própria peça (no "8.0 + upgrade" uma delas é 8.1).
@@ -566,13 +653,18 @@ def init_tabelas():
         if not c.fetchone():
             c.execute("ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS status_antes TEXT DEFAULT ''")
             c.execute('ALTER TABLE regear_itens ADD COLUMN IF NOT EXISTS morte_id_antes BIGINT')
+        # Recusado e não reenviado também lembra e fecha, contando da recusa
+        # (BUG-R10, revisão de 12/2026). Os recusados de antes contam do deploy.
+        c.execute("SELECT 1 FROM information_schema.columns WHERE table_name='regear_pedidos' "
+                  "AND column_name='recusado_em'")
+        if not c.fetchone():
+            c.execute('ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS recusado_em TIMESTAMP')
+            c.execute("UPDATE regear_pedidos SET recusado_em=NOW(), lembrete_em=NULL WHERE status='recusado'")
         # Digitadas que ficaram sem conferir antes de 19/11 à noite (só a build do
         # site era conferida): agora a arma digitada também vale.
         c.execute("UPDATE regear_itens SET conf_estado='pendente' WHERE conf_estado='sem_arma' "
                   "AND itens_json LIKE %s", ('%"livre"%',))
-        for cargo in ('Líder', 'Vice Líder', 'Regear'):
-            c.execute('INSERT INTO permissions (permission, role_name) VALUES (%s, %s) '
-                      'ON CONFLICT DO NOTHING', ('regear', cargo))
+        # Quem é da permissão 'regear' por padrão está em database.PERMISSOES_PADRAO.
         c.execute('INSERT INTO ticket_messages (ticket_type, title, message) VALUES (%s, %s, %s) '
                   'ON CONFLICT (ticket_type) DO NOTHING',
                   ('regear', '🛡️ Regear XnoMercy', MSG_TICKET))
@@ -625,8 +717,10 @@ def enviar(pid):
 
 
 def recusar(pid, motivo):
-    return _q("UPDATE regear_pedidos SET status='recusado', motivo_recusa=%s "
-              "WHERE id=%s AND status='enviado'", (motivo, pid), fetch='rowcount', commit=True) > 0
+    # recusado_em e o lembrete zerado: o recusado lembra e fecha como o montando (BUG-R10).
+    return _q("UPDATE regear_pedidos SET status='recusado', motivo_recusa=%s, recusado_em=NOW(), "
+              "lembrete_em=NULL WHERE id=%s AND status='enviado'", (motivo, pid),
+              fetch='rowcount', commit=True) > 0
 
 
 def pagar(pid, quem):
@@ -768,6 +862,17 @@ def restaurar_por_canal(channel_id):
         database.release(conn)
 
 
+def desmarcar_sem_ticket_reaberto():
+    """Tira a marca "sem ticket" dos pedidos abertos cujo ticket está aberto
+    (reaberto no Discord, ou marcado por engano: no site o botão aparece em todo
+    pago). Com a marca, a limpeza de ticket fechado pulava o pedido para sempre
+    (BUG-R8). Devolve quantos."""
+    return _q("UPDATE regear_pedidos p SET sem_ticket=FALSE WHERE COALESCE(p.sem_ticket, FALSE) "
+              "AND p.status IN ('montando','enviado','recusado','aprovado') "
+              "AND EXISTS (SELECT 1 FROM tickets t WHERE t.channel_id = p.channel_id AND t.status = 'open')",
+              fetch='rowcount', commit=True)
+
+
 def pedidos_em_aberto():
     """[(id, channel_id, ticket_aberto)] dos pedidos que ainda não foram pagos.
 
@@ -793,15 +898,18 @@ FECHAR_HORAS = 48     # e fecha o ticket (17/11: ticket esquecido prendia o play
 
 
 def pedidos_parados():
-    """[(id, channel_id, discord_id, fechar)] dos pedidos montados e nunca enviados
-    há mais de LEMBRAR_HORAS, que ainda não foram lembrados ou já passaram do
-    prazo de fechar."""
-    rows = _q("SELECT id, channel_id, discord_id, "
-              "created_at < NOW() - make_interval(hours => %s) FROM regear_pedidos "
-              "WHERE status='montando' AND created_at < NOW() - make_interval(hours => %s) "
-              "AND (lembrete_em IS NULL OR created_at < NOW() - make_interval(hours => %s))",
+    """[(id, channel_id, discord_id, fechar, status)] dos pedidos parados há mais de
+    LEMBRAR_HORAS que ainda não foram lembrados ou já passaram do prazo de fechar:
+    montando e nunca enviado (conta da abertura) ou recusado e não reenviado
+    (conta da recusa, BUG-R10; antes ficava aberto para sempre e prendia a morte)."""
+    rows = _q("SELECT id, channel_id, discord_id, desde < NOW() - make_interval(hours => %s), status "
+              "FROM (SELECT id, channel_id, discord_id, status, lembrete_em, "
+              "CASE WHEN status='recusado' THEN recusado_em ELSE created_at END AS desde "
+              "FROM regear_pedidos WHERE status IN ('montando', 'recusado')) p "
+              "WHERE desde < NOW() - make_interval(hours => %s) "
+              "AND (lembrete_em IS NULL OR desde < NOW() - make_interval(hours => %s))",
               (FECHAR_HORAS, LEMBRAR_HORAS, FECHAR_HORAS), fetch='all') or []
-    return [(r[0], r[1], r[2], bool(r[3])) for r in rows]
+    return [(r[0], r[1], r[2], bool(r[3]), r[4]) for r in rows]
 
 
 def marcar_lembrete(pid):
@@ -831,16 +939,24 @@ def get_build(build_id):
     return {'id': r[0], 'name': r[1], 'items_json': r[2], 'funcao': r[3]} if r else None
 
 
+def peca_do_upgrade(funcao):
+    """Slot e nome da peça que vai pra 8.1 no "8.0 + upgrade"."""
+    return ('armor', 'armadura') if funcao in ('tank', 'suporte') else ('main_hand', 'arma')
+
+
 def aplicar_upgrade(itens, funcao):
-    """Build 8.0 -> a peça da classe vai pra 8.1. Devolve (itens, rótulo) ou (itens, '') se não tem a peça."""
-    slot, rotulo = ('armor', 'armadura 8.1') if funcao in ('tank', 'suporte') else ('main_hand', 'arma 8.1')
+    """Build 8.0 -> a peça da classe vai pra 8.1. Devolve (itens, rótulo) ou (itens, '') se não tem a peça.
+
+    A peça só no nome (sem item no site) também vai: entra digitada, em 8.1. Antes
+    ficava 8.0, sem aviso (BUG-R7, revisão de dezembro)."""
+    slot, peca = peca_do_upgrade(funcao)
     saida, mudou = [], False
     for i in itens:
-        if i.get('slot') == slot and i.get('item_id'):
-            i = dict(i, item_id=no_tier(i['item_id'], 8, 1))
+        if i.get('slot') == slot and (i.get('item_id') or i.get('nome')):
+            i = dict(i, item_id=no_tier(i['item_id'], 8, 1)) if i.get('item_id') else dict(i, tier='8.1')
             mudou = True
         saida.append(i)
-    return saida, (rotulo if mudou else '')
+    return saida, (peca + ' 8.1' if mudou else '')
 
 
 def nomes_pt(ids):
@@ -893,6 +1009,51 @@ STATUS_TXT = {
 }
 
 
+SITE_REGEAR = 'no site, em Gestão → Regear'
+
+
+def caber(linhas, limite, aviso, fim=(), corta_em=lambda linha: bool(linha.strip())):
+    """As linhas que cabem em `limite` caracteres, cortando só em linha inteira
+    onde corta_em(linha) deixa (BUG-R6: antes cortava no meio, sem dizer quanto
+    faltou). Se não couber tudo, termina com aviso(linhas_de_fora) e com `fim`,
+    que nunca sai (o total do pedido)."""
+    linhas, fim = list(linhas), list(fim)
+    tudo = '\n'.join(linhas + fim)
+    if len(tudo) <= limite:
+        return tudo
+    for corte in range(len(linhas) - 1, 0, -1):
+        if not corta_em(linhas[corte]):
+            continue
+        base = linhas[:corte]
+        while base and not base[-1].strip():
+            base.pop()
+        texto = '\n'.join(base + ['', aviso(linhas[corte:])] + fim)
+        if len(texto) <= limite:
+            return texto
+    return cortar(tudo, limite)
+
+
+def _plural(n, um, varios):
+    return f'{n} {um if n == 1 else varios}'
+
+
+def _item_do_pedido(linha):
+    return re.match(r'\*\*\d+\. ', linha) is not None
+
+
+def _aviso_pedido(fora):
+    n = sum(1 for linha in fora if _item_do_pedido(linha))
+    return f'_… e mais {_plural(n, "item", "itens")} do pedido: veja tudo {SITE_REGEAR}._'
+
+
+def _aviso_lista(fora):
+    itens = [linha for linha in fora if linha.startswith(('**', '• ')) and not linha.startswith('**📝')]
+    dig = sum(1 for linha in itens if linha.startswith('• '))
+    partes = ([_plural(len(itens) - dig, 'item', 'itens')] if len(itens) > dig else []) + \
+             ([_plural(dig, 'digitado pelo player', 'digitados pelo player')] if dig else [])
+    return '_… e mais ' + ' e '.join(partes or ['coisas']) + f': a lista inteira está {SITE_REGEAR}._'
+
+
 def montar_embed(pedido, itens):
     cor = {'aprovado': cores.VERDE, 'pago': cores.VERDE, 'recusado': cores.VERMELHO,
            'cancelado': cores.VERMELHO}.get(pedido['status'], cores.OURO)
@@ -925,9 +1086,8 @@ def montar_embed(pedido, itens):
             linhas.append('　💀 ' + it['morte_info'])
         for a in (it['avisos'] or '').splitlines():
             linhas.append('　⚠️ ' + a)
-    if total:
-        linhas.append('\n**Estimado:** ~' + fmt_prata(total) + ' (preços de ' + CIDADE + ')')
-    e.description = cortar('\n'.join(linhas), 4000)
+    fim = ['\n**Estimado:** ~' + fmt_prata(total) + ' (preços de ' + CIDADE + ')'] if total else []
+    e.description = caber(linhas, 4000, _aviso_pedido, fim=fim, corta_em=_item_do_pedido)
     e.set_footer(text=f'Pedido #{pedido["id"]} · só arma, off-hand, elmo, peito e bota')
     return e
 
@@ -991,7 +1151,7 @@ def embed_lista(agregado):
         for a in digitados:
             for peca in pecas_digitadas(a['nome']):
                 linhas.append(f'• {a["qtd"]}× {peca} **{a["tier"]}** — {", ".join(a["quem"])}')
-    e.description = cortar('\n'.join(linhas), 4000)
+    e.description = caber(linhas, 4000, _aviso_lista)
     e.set_footer(text='Atualiza sozinha ao aprovar e ao pagar')
     return e
 
@@ -1078,7 +1238,10 @@ async def calcular_compras(itens):
     for it in itens:
         for p in json.loads(it['itens_json'] or '[]'):
             if p.get('item_id'):
-                ids += [no_tier(p['item_id'], t, e) for t, e in equivalentes(it['tier'], it['enc'])]
+                # Pelo tier da própria peça: a 8.1 do upgrade saía com preço 0 (BUG-R7).
+                pt = partes(p['item_id'])
+                t0, e0 = (pt[0], pt[2]) if pt else (it['tier'], it['enc'])
+                ids += [no_tier(p['item_id'], t, e) for t, e in equivalentes(t0, e0)]
     precos = await asyncio.to_thread(precos_lymhurst, ids)
     nomes = await database.run_db(nomes_pt, ids)
     return {it['id']: calcular_compra(it, precos, nomes) for it in itens}
@@ -1127,9 +1290,9 @@ async def ao_reabrir_ticket(channel, guild, quem):
     texto = f'↩️ O pedido de regear #{pid} voltou para **{status}**.'
     if presas:
         texto += (f'\n⚠️ {presas} morte(s) deste pedido entraram em outro pedido enquanto o ticket '
-                  'estava fechado e ficaram fora deste. ')
-        texto += ('A staff precisa conferir e aprovar de novo.' if status == 'enviado'
-                  else 'Confira o pedido antes de enviar.')
+                  'estava fechado e ficaram fora deste. '
+                  + ('A staff precisa conferir e aprovar de novo.' if status == 'enviado'
+                     else 'Confira o pedido antes de enviar.'))
     await channel.send(texto, allowed_mentions=SEM_MENCOES)
     await atualizar_carrinho(channel, pid)
     pedir_lista(guild)
@@ -1156,15 +1319,30 @@ def e_staff(member):
     return has_permission(member, 'regear')
 
 
+def e_lider(member):
+    return config.ROLES['lider'] in {c.name for c in getattr(member, 'roles', None) or []}
+
+
+SO_REGEAR = '❌ Só Líder, Vice Líder ou o cargo **Regear** podem fazer isso. Peça para um deles.'
+OUTRA_BUILD = ' Escolha outra build, ou **Outra** para digitar a sua.'
+JA_ENVIADO = ('❌ O pedido já foi enviado e não dá mais para mudar. Se faltou algo, fale com a staff aqui no '
+              'ticket: se ela recusar, você corrige e envia de novo.')
+
+
 def checar_acesso(acao, pedido, user):
     """Texto do erro, ou None se quem clicou pode fazer a ação agora."""
     if not pedido:
-        return '❌ Pedido não encontrado.'
+        return '❌ Pedido não encontrado. Abra outro ticket de regear ou fale com a staff.'
     staff = e_staff(user)
     if acao in DA_STAFF and not staff:
-        return '❌ Só Líder, Vice Líder ou o cargo Regear podem fazer isso.'
+        return SO_REGEAR
+    # Quem pede não aprova nem paga o próprio regear (SEG-11, revisão de 12/2026).
+    # O Líder fica de fora: ele já mexe em tudo da guild, a trava só atrapalharia.
+    if acao in ('aprovar', 'pago') and str(user.id) == pedido['discord_id'] and not e_lider(user):
+        return ('❌ Você não pode aprovar nem pagar o seu próprio pedido. '
+                'Peça para outra pessoa da staff de regear.')
     if acao in DO_PLAYER and not (staff or str(user.id) == pedido['discord_id']):
-        return '❌ Esse pedido não é seu.'
+        return '❌ Esse pedido não é seu. Para pedir o seu regear, abra um ticket no painel de regear.'
     if acao not in botoes_do_status(pedido['status']):
         return 'ℹ️ O pedido mudou de estado: ' + STATUS_TXT.get(pedido['status'], pedido['status'])
     return None
@@ -1189,13 +1367,11 @@ class RegearBotao(discord.ui.DynamicItem[discord.ui.Button],
             print(f'[regear] {self.acao} #{self.pid}: {e!r}', file=sys.stderr)
             await log_channel(interaction.guild, f'⚠️ Erro no regear `{self.acao}` #{self.pid}: {e!r}')
             msg = '❌ Ocorreu um erro inesperado. Avise a liderança.'
-            try:
+            with sem_derrubar('regear: resposta'):
                 if interaction.response.is_done():
                     await interaction.followup.send(msg, ephemeral=True)
                 else:
                     await interaction.response.send_message(msg, ephemeral=True)
-            except Exception:
-                pass
 
     async def _executar(self, interaction):
         if self.acao not in ACOES:
@@ -1207,8 +1383,7 @@ class RegearBotao(discord.ui.DynamicItem[discord.ui.Button],
             return
         if self.acao == 'recusar':
             if not e_staff(interaction.user):
-                await interaction.response.send_message(
-                    '❌ Só Líder, Vice Líder ou o cargo Regear podem fazer isso.', ephemeral=True)
+                await interaction.response.send_message(SO_REGEAR, ephemeral=True)
                 return
             await interaction.response.send_modal(RecusarModal(self.pid))
             return
@@ -1270,11 +1445,10 @@ class RegearBotao(discord.ui.DynamicItem[discord.ui.Button],
             allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
         membro = deferida.guild.get_member(int(pedido['discord_id']))
         if membro:
-            try:
+            # DM fechada: o aviso no ticket basta.
+            with sem_derrubar('regear aprovado: DM', *DM_FECHADA):
                 await membro.send('✅ Seu regear foi aprovado! Assim que estiver no baú da ilha, '
                                   'você recebe outro aviso.')
-            except Exception:
-                pass   # DM fechada: o aviso no ticket basta
         await log_channel(deferida.guild,
                           f'🛡️ Regear #{self.pid} de **{pedido["username"]}** aprovado por '
                           f'**{deferida.user.display_name}**.')
@@ -1300,10 +1474,9 @@ async def avisar_pago(channel, guild, pedido, quem, lista=True):
         allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
     membro = guild.get_member(int(pedido['discord_id']))
     if membro:
-        try:
+        # DM fechada: o aviso no ticket já basta.
+        with sem_derrubar('regear pago: DM', *DM_FECHADA):
             await membro.send('💰 Seu regear foi pago e está ' + LOCAL_BAU + '.')
-        except Exception:
-            pass   # DM fechada: o aviso no ticket já basta
     await log_channel(guild, f'💰 Regear #{pid} de **{pedido["username"]}** pago por **{quem}**.')
     # Pago fecha o ticket sozinho (liderança, 17/11): sem esperar o player.
     from tickets import arquivar_ticket
@@ -1318,10 +1491,9 @@ async def avisar_pago_sem_ticket(guild, pedido, quem, lista=True):
         pedir_lista(guild)
     membro = guild.get_member(int(pedido['discord_id'])) if str(pedido['discord_id']).isdigit() else None
     if membro:
-        try:
+        # DM fechada: fica o registro no canal de logs.
+        with sem_derrubar('regear pago: DM', *DM_FECHADA):
             await membro.send('💰 Seu regear foi pago e está ' + LOCAL_BAU + '.')
-        except Exception:
-            pass   # DM fechada: fica o registro no canal de logs
     await log_channel(guild, f'💰 Regear #{pedido["id"]} de **{pedido["username"]}** pago por **{quem}** '
                              '(sem ticket: o ticket tinha sido apagado).')
 
@@ -1469,6 +1641,7 @@ GAMEINFO = 'https://gameinfo.albiononline.com/api/gameinfo'
 BRT = timezone(timedelta(hours=-3))
 RETENTAR_API_FORA = 10        # minutos
 RETENTAR_NAO_ACHOU = 12 * 60  # minutos
+RETENTAR_SEM_VINCULO = 60     # minutos: a pessoa pode ser registrada nesse meio-tempo
 JANELA_MORTE_DIAS = 4         # a morte tem que ser até 4 dias antes do pedido
 _ID_ITEM = re.compile(r'^T\d+_(.+?)(?:@\d+)?$')
 
@@ -1572,10 +1745,10 @@ def mortes_usadas(ids):
 
 
 def buscar_mortes(nick):
-    """(mortes, situação): situação é 'ok', 'api_fora' ou 'sem_jogador'."""
+    """(mortes, situação): situação é 'ok', 'api_fora', 'sem_jogador' ou 'sem_vinculo'."""
     from albion_register import _search_player
     if not nick:
-        return [], 'sem_jogador'
+        return [], 'sem_vinculo'
     jogador = _search_player(nick)
     if jogador is None:
         return [], 'api_fora'
@@ -1627,6 +1800,9 @@ def conferir_um(item, mortes, situacao, usadas, agora, arma=None):
         return ('sem_arma', None, None, item['tentativas'])          # nenhuma arma pra comparar: só pelo print
     if situacao == 'api_fora':
         return ('api_fora', RETENTAR_API_FORA, None, item['tentativas'])
+    if situacao == 'sem_vinculo':
+        # O registro não diz qual é o personagem: a staff confere pelo print.
+        return ('aguardando', RETENTAR_SEM_VINCULO, None, item['tentativas'])
     if situacao == 'sem_jogador':
         return ('sem_jogador', None, None, item['tentativas'])
     criado = item['criado']
@@ -1643,6 +1819,7 @@ def conferir_um(item, mortes, situacao, usadas, agora, arma=None):
 async def adicionar_build(deferida, pid, tier, enc, build_id=None, livre=None, upgrade=False):
     """Põe a build no pedido (quem chama já deferiu). Devolve o texto pra mostrar a quem pediu."""
     avisos = [NAO_CONFERIDO]
+    sem_upgrade = ''
     if livre:
         # Build fora das composições: vai como texto, a staff compra lendo.
         nome = 'digitada'
@@ -1651,27 +1828,34 @@ async def adicionar_build(deferida, pid, tier, enc, build_id=None, livre=None, u
     else:
         build = await database.run_db(get_build, build_id)
         if not build:
-            return '❌ Essa build não existe mais no site.'
+            return '❌ Essa build não existe mais no site.' + OUTRA_BUILD
         nome = build['name']
         itens = itens_da_build(build['items_json'], tier, enc)
         if not itens:
-            return '❌ Essa build não tem arma, off-hand, elmo, peito nem bota cadastrados no site.'
+            return ('❌ Essa build não tem arma, off-hand, elmo, peito nem bota cadastrados no site.'
+                    + OUTRA_BUILD)
         if upgrade:
             itens, extra = aplicar_upgrade(itens, build.get('funcao', ''))
             if extra:
                 nome += ' (' + extra + ')'
+            else:
+                # Antes entrava 8.0 comum, calado (BUG-R7, revisão de dezembro).
+                sem_upgrade = peca_do_upgrade(build.get('funcao', ''))[1]
+                avisos.append(f'upgrade pedido, mas a build não tem {sem_upgrade} no site — conferir o tier')
         nomes = await database.run_db(nomes_pt, [i['item_id'] for i in itens])
         for i in itens:
             i['nome'] = nomes.get(i['item_id']) or i['nome']
     r = await database.run_db(add_item, pid, 'build', 'Build ' + nome, tier, enc, 1, None, '', avisos, itens)
     if r == 'travado':
-        return '❌ O pedido já foi enviado; não dá pra mudar agora.'
+        return JA_ENVIADO
     await atualizar_carrinho(deferida.channel, pid)
+    aviso = (f'\n⚠️ Esta build não tem {sem_upgrade} no site, então o upgrade (8.1) não entrou. '
+             'A staff confere o tier pelo print: confira se ele mostra o upgrade.') if sem_upgrade else ''
     return (f'✅ **{nome} {fmt_tier(tier, enc)}** adicionada. '
-            '**Mande o print da morte aqui no ticket** pra staff conferir.')
+            '**Mande o print da morte aqui no ticket** pra staff conferir.' + aviso)
 
 
-class BuildLivreModal(discord.ui.Modal, title='Build digitada'):
+class BuildLivreModal(LoggedModal, title='Build digitada'):
     build = discord.ui.TextInput(
         label='Build (arma, off-hand, elmo, peito, bota)', style=discord.TextStyle.paragraph,
         placeholder='Ex.: Martelo Pesado / Escudo / Elmo de Guardião / Armadura de Guardião / Botas de Soldado',
@@ -1686,7 +1870,8 @@ class BuildLivreModal(discord.ui.Modal, title='Build digitada'):
         tt = parse_tier(self.tier.value)
         if tt not in TIERS_BUILD:
             await interaction.response.send_message(
-                '❌ Tier de build tem que ser ' + TIERS_BUILD_TXT + '.', ephemeral=True)
+                '❌ Tier de build tem que ser ' + TIERS_BUILD_TXT + '. Digite um deles e tente de novo.',
+                ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         erro = checar_acesso('build', await database.run_db(get_pedido, self.pid), interaction.user)
@@ -1697,7 +1882,7 @@ class BuildLivreModal(discord.ui.Modal, title='Build digitada'):
         await interaction.followup.send(texto, ephemeral=True)
 
 
-class TrashModal(discord.ui.Modal, title='Item trashado'):
+class TrashModal(LoggedModal, title='Item trashado'):
     item = discord.ui.TextInput(label='Qual item?', placeholder='Ex.: Bota de Soldado', max_length=80)
     tier = discord.ui.TextInput(label='Tier', placeholder='Ex.: 7.1', max_length=5)
     qtd = discord.ui.TextInput(label='Quantidade', default='1', max_length=2)
@@ -1714,7 +1899,8 @@ class TrashModal(discord.ui.Modal, title='Item trashado'):
         try:
             qtd = max(1, min(20, int(self.qtd.value)))
         except ValueError:
-            await interaction.response.send_message('❌ Quantidade inválida.', ephemeral=True)
+            await interaction.response.send_message(
+                '❌ Quantidade inválida. Digite só o número, de 1 a 20.', ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         erro = checar_acesso('trash', await database.run_db(get_pedido, self.pid), interaction.user)
@@ -1722,8 +1908,16 @@ class TrashModal(discord.ui.Modal, title='Item trashado'):
             await interaction.followup.send(erro, ephemeral=True)
             return
         from market import _search_items
-        achados = await database.run_db(_search_items, self.item.value, 10)
-        base = next((r[0] for r in achados if partes(r[0])), None)
+        achados = await database.run_db(_search_items, self.item.value, 40) or []   # banco fora: vai como texto
+        escolha = escolher_item(self.item.value, [r for r in achados if partes(r[0])])
+        if escolha[0] == 'ambiguo':
+            # Antes escolhia sozinho o de nome mais curto (BUG-R2, revisão de dezembro).
+            await interaction.followup.send(
+                f'❌ **{self.item.value.strip()}** serve para mais de um item: '
+                + ', '.join(escolha[1][:6]) + ('…' if len(escolha[1]) > 6 else '')
+                + '. Escreva o nome completo do que você perdeu.', ephemeral=True)
+            return
+        base = escolha[1]
         if base and fora_do_regear(base):
             # Antes entrava como item normal (BUG-R4, revisão de dezembro).
             await interaction.followup.send(
@@ -1741,7 +1935,7 @@ class TrashModal(discord.ui.Modal, title='Item trashado'):
         r = await database.run_db(add_item, self.pid, 'trash', 'Trash: ' + nome, tt[0], tt[1],
                                   qtd, None, '', avisos, itens)
         if r == 'travado':
-            await interaction.followup.send('❌ O pedido já foi enviado; não dá pra mudar agora.', ephemeral=True)
+            await interaction.followup.send(JA_ENVIADO, ephemeral=True)
             return
         await interaction.followup.send(
             f'✅ **{nome} {fmt_tier(*tt)} ×{qtd}** adicionado. **Mande o print aqui no ticket.**',
@@ -1764,11 +1958,12 @@ class RemoverView(LoggedView):
         await interaction.response.defer()
         ok = await database.run_db(remover_item, self.pid, int(interaction.data['values'][0]))
         await interaction.edit_original_response(
-            content='🗑️ Removido.' if ok else '❌ Não deu pra remover (o pedido já foi enviado?).', view=None)
+            content='🗑️ Removido.' if ok else '❌ Não removi: o pedido já foi enviado ou o item já tinha saído. '
+                                              'Confira a lista do pedido.', view=None)
         await atualizar_carrinho(interaction.channel, self.pid)
 
 
-class RecusarModal(discord.ui.Modal, title='Recusar regear'):
+class RecusarModal(LoggedModal, title='Recusar regear'):
     motivo = discord.ui.TextInput(label='Motivo (o player vai ver)', style=discord.TextStyle.paragraph,
                                   max_length=300)
 
@@ -1834,14 +2029,6 @@ class RegearCog(commands.Cog):
         self.pagos_no_site.cancel()
         self.conferir_mortes.cancel()
 
-    def _nick_albion(self, discord_id):
-        from albion_register import _nome_albion_do_apelido
-        for g in self.bot.guilds:
-            m = g.get_member(int(discord_id)) if str(discord_id).isdigit() else None
-            if m:
-                return _nome_albion_do_apelido(m.nick or m.display_name)
-        return ''
-
     @tasks.loop(minutes=2)
     async def conferir_mortes(self):
         """Confere na API do Albion a morte de cada build postada (19/11/2026).
@@ -1852,12 +2039,15 @@ class RegearCog(commands.Cog):
         pra staff conferir pelo print."""
         try:
             itens = await database.run_db(itens_para_conferir, 3)
+            # O personagem vem do registro: pelo apelido, que a pessoa troca, valia
+            # a morte de outro (SEG-12, revisão de dezembro).
+            vinculos = await database.run_db(database.personagens_vinculados) if itens else {}
         except Exception as e:
             print(f'[regear] conferência de mortes: {e!r}', file=sys.stderr)
             return
         cache, mexidos, usadas_agora = {}, set(), set()
         for item in itens:
-            nick = self._nick_albion(item['discord_id'])
+            nick = vinculos.get(str(item['discord_id']), '')
             if nick not in cache:
                 cache[nick] = await asyncio.to_thread(buscar_mortes, nick)
             mortes, situacao = cache[nick]
@@ -1884,7 +2074,7 @@ class RegearCog(commands.Cog):
                 else:
                     estado, minutos, aviso, tent = r
                     await database.run_db(marcar_conferencia, item['id'], estado, minutos, tent, aviso)
-                print(f"[regear] conferência item {item['id']} ({nick or 'sem nick'}): {r[0]}")
+                print(f"[regear] conferência item {item['id']} ({nick or 'sem vínculo no registro'}): {r[0]}")
                 if r[0] in ('conferido', 'nao_achou'):
                     mexidos.add((item['channel_id'], item['pedido_id']))
             except Exception as e:
@@ -1976,7 +2166,7 @@ class RegearCog(commands.Cog):
 
         Rodava só quando a lista era atualizada (aprovar/pagar): pedido aprovado
         antes dessa versão, ou numa hora em que o catálogo falhou, ficava como
-        digitado até a próxima aprovação (K4RD14K0, 17/11)."""
+        digitado até a próxima aprovação (17/11)."""
         try:
             mudou, nao_achados = await database.run_db(resolver_digitados)
         except Exception as e:
@@ -1997,29 +2187,36 @@ class RegearCog(commands.Cog):
                 pedir_lista(g)
 
     async def _tickets_parados(self):
-        """Pedido aberto e nunca enviado: lembra em 24h, fecha em 48h."""
+        """Pedido nunca enviado, ou recusado e não reenviado: lembra em 24h, fecha em 48h."""
         try:
             parados = await database.run_db(pedidos_parados)
         except Exception as e:
             print(f'[regear] tickets parados: {e!r}', file=sys.stderr)
             return
         from tickets import arquivar_ticket
-        for pid, canal_id, discord_id, fechar in parados:
+        for pid, canal_id, discord_id, fechar, status in parados:
             canal = self.bot.get_channel(int(canal_id)) if str(canal_id).isdigit() else None
             if canal is None:
                 continue   # canal sumiu: a limpeza de órfãos cuida
+            recusado = status == 'recusado'
             try:
                 if fechar:
-                    await canal.send(f'⏰ <@{discord_id}>, o pedido ficou {FECHAR_HORAS}h sem ser enviado e '
+                    parado = 'recusado sem ser reenviado' if recusado else 'sem ser enviado'
+                    await canal.send(f'⏰ <@{discord_id}>, o pedido ficou {FECHAR_HORAS}h {parado} e '
                                      'o ticket foi fechado. Se ainda precisar do regear, abra outro.',
                                      allowed_mentions=discord.AllowedMentions(users=True, everyone=False,
                                                                               roles=False))
                     await arquivar_ticket(canal, canal.guild)
-                    print(f'[regear] pedido #{pid} fechado por {FECHAR_HORAS}h sem envio')
+                    print(f'[regear] pedido #{pid} fechado por {FECHAR_HORAS}h {parado}')
                 elif await database.run_db(marcar_lembrete, pid):
-                    await canal.send(f'⏰ <@{discord_id}>, seu pedido de regear ainda **não foi enviado**. '
-                                     'Mande o print e clique em **📨 Enviar pedido**. Sem envio, o ticket '
-                                     f'fecha sozinho em {FECHAR_HORAS - LEMBRAR_HORAS}h.',
+                    if recusado:
+                        texto = ('seu pedido de regear foi **recusado** e ainda não foi reenviado. Corrija o '
+                                 'que a staff pediu e clique em **📨 Enviar pedido**. Sem reenvio')
+                    else:
+                        texto = ('seu pedido de regear ainda **não foi enviado**. Mande o print e clique em '
+                                 '**📨 Enviar pedido**. Sem envio')
+                    await canal.send(f'⏰ <@{discord_id}>, {texto}, o ticket fecha sozinho em '
+                                     f'{FECHAR_HORAS - LEMBRAR_HORAS}h.',
                                      allowed_mentions=discord.AllowedMentions(users=True, everyone=False,
                                                                               roles=False))
             except Exception as e:
@@ -2027,6 +2224,7 @@ class RegearCog(commands.Cog):
 
     async def _limpar_orfaos(self):
         try:
+            await database.run_db(desmarcar_sem_ticket_reaberto)
             pedidos = await database.run_db(pedidos_em_aberto)
             sumidos = set()
             for _, canal, aberto in pedidos:
@@ -2056,16 +2254,15 @@ class RegearCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        # Banco novo: o cog carrega antes do init_db criar `permissions` e
-        # `ticket_messages`, e o seed acima falha. Tenta de novo depois.
+        # Banco novo: o cog carrega antes do init_db criar `ticket_messages`, e o
+        # seed acima falha. Tenta de novo depois.
         await self._garantir_tabelas()
 
     @app_commands.command(name='regear_lista',
                           description='[REGEAR] Posta aqui a lista de compras do regear (atualiza sozinha).')
     async def regear_lista(self, interaction: discord.Interaction):
         if not e_staff(interaction.user):
-            await interaction.response.send_message(
-                '❌ Só Líder, Vice Líder ou o cargo Regear.', ephemeral=True)
+            await interaction.response.send_message(SO_REGEAR, ephemeral=True)
             return
         await interaction.response.defer()
         try:

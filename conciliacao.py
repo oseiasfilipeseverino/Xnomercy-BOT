@@ -1,12 +1,12 @@
 """
 conciliacao.py — confere todo dia se saldo e extrato ainda batem.
 
-A auditoria de 08/08/2026 encontrou 811.641.467 de prata sem lastro no extrato:
-dinheiro que ESTÁ nas contas certas, mas cuja entrada nunca foi lançada. Duas
-origens, e a soma fechou exata:
+A auditoria de 08/08/2026 encontrou centenas de milhões de prata sem lastro no
+extrato: dinheiro que ESTÁ nas contas certas, mas cuja entrada nunca foi lançada.
+Duas origens, e a soma fechou exata:
 
-    +804.821.478   a conta do banco da guild, alimentada por fora
-    +  6.819.989   11 pessoas × 619.999, uma operação que nunca virou lançamento
+    - a conta do banco da guild, alimentada por fora (quase tudo)
+    - 11 pessoas com a mesma diferença, uma operação que nunca virou lançamento
 
 Nada percebeu. Não havia como perceber: o `test_regressao` cobre o caminho do
 split, e o que furou não passou por lá. Um teste só cobre o buraco que alguém

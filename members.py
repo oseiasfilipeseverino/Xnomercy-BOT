@@ -8,9 +8,11 @@ import sys
 from discord.ext import commands
 
 import database
-from permissions import is_financial
-from view_utils import LoggedView
-from discord_utils import log_channel
+from permissions import is_financial, SO_LIDERANCA
+from view_utils import JA_RESOLVIDO, LoggedView
+from discord_utils import log_channel, sem_derrubar
+
+SEM_REGISTRO = '❌ Não achei o registro desta saída. Nada foi feito; avise quem cuida do bot.'
 
 
 def fmt(v: float) -> str:
@@ -48,15 +50,15 @@ class ConfiscarView(LoggedView):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder podem confiscar.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
 
         dep = await database.run_db(database.get_member_departure, self.departure_id)
         if not dep:
-            await interaction.followup.send('❌ Registro não encontrado.', ephemeral=True)
+            await interaction.followup.send(SEM_REGISTRO, ephemeral=True)
             return
         if dep['status'] != 'pending':
-            await interaction.followup.send('❌ Já processado.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         # Voltou pro servidor depois do aviso: confiscar agora levaria prata de
@@ -81,7 +83,7 @@ class ConfiscarView(LoggedView):
                 '❌ Falha no banco: nada foi confiscado. Pode clicar de novo.', ephemeral=True)
             return
         if balance is None:
-            await interaction.followup.send('❌ Já processado por outra pessoa.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         try:
@@ -101,13 +103,11 @@ class ConfiscarView(LoggedView):
             await _log(interaction.guild,
                 f'💰 **{interaction.user.display_name}** confiscou **{fmt(balance)} prata** de **{dep["username"]}** (saiu do servidor)')
 
-        try:
+        with sem_derrubar('confisco: resposta'):
             if balance > 0:
                 await interaction.followup.send(f'✅ **{fmt(balance)} prata** confiscados com sucesso!', ephemeral=True)
             else:
                 await interaction.followup.send('ℹ️ Saldo já está zerado.', ephemeral=True)
-        except Exception:
-            pass
 
     async def _cancelar(self, interaction: discord.Interaction):
         # defer antes de tudo: as consultas abaixo passam pelo run_db (nao
@@ -116,19 +116,19 @@ class ConfiscarView(LoggedView):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
 
         dep = await database.run_db(database.get_member_departure, self.departure_id)
         if not dep:
-            await interaction.followup.send('❌ Registro não encontrado.', ephemeral=True)
+            await interaction.followup.send(SEM_REGISTRO, ephemeral=True)
             return
         if dep['status'] != 'pending':
-            await interaction.followup.send('❌ Já processado.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         if not await database.run_db(database.resolve_member_departure, self.departure_id, 'cancelled'):
-            await interaction.followup.send('❌ Já processado por outra pessoa.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         try:
@@ -140,10 +140,8 @@ class ConfiscarView(LoggedView):
         except Exception as e:
             print(f'[members] erro ao editar mensagem de cancelamento {self.departure_id}: {e}', file=sys.stderr)
 
-        try:
+        with sem_derrubar('confisco cancelado: resposta'):
             await interaction.followup.send('❌ Confisco cancelado.', ephemeral=True)
-        except Exception:
-            pass
 
 
 class MembersCog(commands.Cog):

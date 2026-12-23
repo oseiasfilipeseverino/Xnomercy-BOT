@@ -79,6 +79,10 @@ async def rodar_boot():
 
     async def aquecer():
         seguiu.append('permissoes')
+
+    async def nada(*a):
+        pass
+    main.start_price_updater = main._vigia_de_saude = nada      # laços sem fim: não rodam no teste
     main.database.run_db = init_quebra
     main.permissions.aquecer = aquecer
     main.config.get_home_guild = lambda b: None
@@ -89,9 +93,79 @@ async def rodar_boot():
     checar('permissoes' in seguiu, 'o on_ready segue depois do init_db falhar')
 
 
+async def rodar_reconexao():
+    """PERF-06: o on_ready repete a cada reconexão. O que já deu certo não é refeito; o que
+    falhou no boot ganha outra chance."""
+    import main
+    import events
+    feitos = []
+    falha = {'v': True}
+
+    async def run_db(fn, *a):
+        if fn.__name__ == 'init_db':
+            feitos.append('tabelas')
+            if falha['v']:
+                raise RuntimeError('banco fora')
+        return {'get_config': '77', 'get_active_events': [{'id': 5, 'title': 'CTA', 'creator_name': 'Ana'}]}.get(fn.__name__)
+
+    async def registrar(guild=None):
+        feitos.append('comandos do servidor' if guild else 'comandos da DM')
+        if falha['v']:
+            raise RuntimeError('Discord fora')
+        return []
+    database.run_db = main.database.run_db = run_db
+    main.config.get_home_guild = lambda b: types.SimpleNamespace(id=1, name='Servidor de teste')
+    main.bot.tree.sync = registrar
+    getattr(main, '_feito', set()).clear()
+
+    print('\n-- reconexão: tabelas e comandos')
+    await main.on_ready()
+    checar('tabelas' in feitos and 'comandos do servidor' in feitos, f'no boot tenta tudo ({feitos})')
+    feitos.clear()
+    falha['v'] = False
+    await main.on_ready()
+    checar(feitos == ['tabelas', 'comandos do servidor', 'comandos da DM'],
+           f'o que falhou no boot é refeito na reconexão ({feitos})')
+    feitos.clear()
+    await main.on_ready()
+    await main.on_ready()
+    checar(feitos == [], f'o que já deu certo não é refeito ({feitos})')
+
+    print('\n-- reconexão: painel "participar"')
+    canal_ok = {'v': False}
+
+    class Canal:
+        async def history(self, limit):
+            for m in ():
+                yield m
+
+        async def send(self, embed=None, view=None):
+            if not canal_ok['v']:
+                raise RuntimeError('Discord fora')
+            feitos.append('painel')
+    guild = types.SimpleNamespace(id=1, name='Servidor de teste', me=None, get_channel=lambda i: Canal())
+    botoes = []
+    cog = events.EventsCog(types.SimpleNamespace(guilds=[guild], add_view=botoes.append))
+    botoes.clear()
+    feitos.clear()
+    await cog.on_ready()
+    checar(feitos == [], 'Discord fora no boot: o painel não saiu')
+    canal_ok['v'] = True
+    await cog.on_ready()
+    checar(feitos == ['painel'] and botoes, f'sai na reconexão seguinte, com os botões ({feitos})')
+    await cog.on_ready()
+    await cog.on_ready()
+    checar(feitos == ['painel'], f'e não é apagado e postado de novo a cada reconexão ({len(feitos)}x)')
+    outro = types.SimpleNamespace(id=2, name='Outro servidor', me=None, get_channel=lambda i: Canal())
+    cog.bot.guilds.append(outro)
+    await cog.on_ready()
+    checar(feitos == ['painel', 'painel'], f'servidor que ainda não tinha painel ganha o dele ({len(feitos)}x)')
+
+
 async def tudo():
     await rodar_tasks()
     await rodar_boot()
+    await rodar_reconexao()
 
 asyncio.run(tudo())
 print()

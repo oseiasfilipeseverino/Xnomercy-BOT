@@ -54,7 +54,7 @@ class Guild:
 
 def rodar(banco_quebra_devedores):
     fila = {'energy_pending_msg': 'Ola {player}, voce deve {divida}'}
-    membro = Membro('LKMAJOR')
+    membro = Membro('TROVOADA')
 
     def ler(chave):
         return fila.get(chave, '')
@@ -65,7 +65,7 @@ def rodar(banco_quebra_devedores):
     def devedores(self):
         if banco_quebra_devedores:
             raise RuntimeError('conexao caiu')
-        return [{'player': 'LKMAJOR', 'debt': 273}]
+        return [{'player': 'TROVOADA', 'debt': 273}]
 
     async def run_db(fn, *a, **kw):
         return fn(*a, **kw)
@@ -93,7 +93,7 @@ def rodar(banco_quebra_devedores):
 
 print('\n-- banco ok')
 fila, membro, alertas = rodar(False)
-checar(membro.dms == ['Ola LKMAJOR, voce deve 273'], f'o devedor recebe a DM ({membro.dms})')
+checar(membro.dms == ['Ola TROVOADA, voce deve 273'], f'o devedor recebe a DM ({membro.dms})')
 checar(fila['energy_pending_msg'] == '', 'e a mensagem sai da fila')
 
 print('\n-- banco cai na busca dos devedores')

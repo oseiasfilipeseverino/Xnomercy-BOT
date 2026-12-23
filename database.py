@@ -6,9 +6,10 @@ OTIMIZADO: todas as funcoes protegidas contra vazamento de conexao
 import asyncio
 import functools
 import sys
-import os, socket, threading
+import os, socket, threading, time
 from concurrent.futures import ThreadPoolExecutor
 import pg8000.dbapi
+import pg8000.exceptions
 from urllib.parse import urlparse
 from datetime import datetime
 
@@ -67,27 +68,77 @@ _pool_lock = threading.Lock()
 _MAX_POOL = 5
 _db_executor = ThreadPoolExecutor(max_workers=_MAX_POOL, thread_name_prefix='db')
 
+# O SELECT 1 antes de cada uso dobrava as idas ao banco. Só testa a que ficou parada
+# mais que isso; uma usada agora há pouco está viva. É a regra do site (db.py), e só
+# vale junto com a _Conexao abaixo (PERF-08, revisão de 12/2026).
+_PING_SE_PARADA = 30   # segundos
+
+
+class _Conexao(pg8000.dbapi.Connection):
+    """Conexão que lembra se um comando parou no meio. Igual à do site (db.py).
+
+    O pg8000 não fecha a conexão num erro de rede. Sem esta marca, o release() a
+    guardava de novo com horário novo, e a mesma conexão morta voltava a cada uso.
+
+    Não é só a rede: num texto que não dá pra mandar, ou num valor que o Python não
+    entende, ele para com uma resposta por ler. Quem seguisse na mesma conexão lia a
+    resposta do comando anterior. Por isso, depois disso, ela recusa tudo."""
+    _morta = False
+
+    def _vigiar(self, f, a, k):
+        if self._morta:
+            raise pg8000.exceptions.InterfaceError('um comando parou no meio; esta conexão não serve mais')
+        try:
+            return f(*a, **k)
+        except Exception as e:
+            # Erro do servidor traz o dicionário com o SQLSTATE, e a conexão segue boa.
+            # Sem ele, foi a rede ou a leitura parou no meio: não dá pra usar de novo.
+            if not (e.args and isinstance(e.args[0], dict)):
+                self._morta = True
+            raise
+
+    def rollback(self):
+        # Morta: o que não teve commit se desfaz ao fechar. Sem isto, o rollback do
+        # `except` virava um segundo erro e escondia o primeiro. Quem segue em frente
+        # depois dele precisa olhar a _morta (init_db, rastrear_discord_id, relatório).
+        if not self._morta:
+            super().rollback()
+
+    def execute_simple(self, *a, **k):
+        return self._vigiar(super().execute_simple, a, k)
+
+    def execute_unnamed(self, *a, **k):
+        return self._vigiar(super().execute_unnamed, a, k)
+
+    def execute_named(self, *a, **k):
+        return self._vigiar(super().execute_named, a, k)
+
+
 def get_connection():
+    # Nada que espere a rede roda com a trava fechada, aqui e no release(): senão
+    # todas as threads de banco ficam esperando a resposta de uma só.
     while True:
         with _pool_lock:
             if not _pool:
                 break
-            conn = _pool.pop()
-        # O teste de saúde é uma ida à rede — feito fora do lock, senão todas as
-        # threads de banco ficam serializadas esperando o round-trip de uma só.
+            conn, devolvida_em = _pool.pop()
+        if time.time() - devolvida_em < _PING_SE_PARADA:
+            return conn
         try:
             conn.cursor().execute('SELECT 1')
             return conn
         except Exception:
-            try: conn.close()
-            except Exception: pass
+            fechar(conn)   # morreu parada: fecha esta e tenta a próxima
 
     url = urlparse(DATABASE_URL)
-    return sem_nagle(pg8000.dbapi.connect(
+    conn = pg8000.dbapi.connect(
         host=url.hostname, port=url.port or 5432,
         database=url.path[1:], user=url.username,
         password=url.password, ssl_context=True, timeout=15
-    ))
+    )
+    if type(conn) is pg8000.dbapi.Connection:
+        conn.__class__ = _Conexao
+    return sem_nagle(conn)
 
 
 def sem_nagle(conn):
@@ -103,15 +154,35 @@ def sem_nagle(conn):
 
 def release(conn):
     if conn is None: return
-    with _pool_lock:
-        if len(_pool) < _MAX_POOL:
-            try:
-                conn.rollback()
-                _pool.append(conn)
-                return
-            except Exception: pass
-    try: conn.close()
-    except Exception: pass
+    if len(_pool) < _MAX_POOL and not getattr(conn, '_morta', False):
+        try:
+            # O rollback() do pg8000 são 3 idas ao banco; assim é 1.
+            if conn._in_transaction:
+                conn.execute_simple('ROLLBACK')
+            with _pool_lock:
+                if len(_pool) < _MAX_POOL:
+                    _pool.append((conn, time.time()))
+                    return
+        except Exception:
+            pass   # não voltou limpa: em vez de guardar, fecha
+    fechar(conn)
+
+
+def fechar(conn):
+    """Fecha sem levantar: a conexão já ia embora, e a sessão no servidor acaba junto."""
+    try:
+        conn.close()
+    except Exception:
+        pass   # já estava caída
+
+
+def desfazer(conn):
+    """ROLLBACK de dentro de um `except`: não levanta, para o erro que está em curso continuar sendo o que aparece."""
+    try:
+        conn.rollback()
+    except Exception:
+        pass   # conexão caída: o que não teve commit, o servidor desfaz sozinho
+
 
 def _row_to_dict(row, keys):
     return dict(zip(keys, row)) if row else None
@@ -125,11 +196,11 @@ def _colunas_existentes(c) -> set:
     lock ACCESS EXCLUSIVE na tabela ANTES de checar se a coluna já está lá — um
     ALTER que não faz nada ainda tranca a tabela inteira.
 
-    Aqui pesa mais que no site: o `init_db` roda no `on_ready`, e o discord.py
-    chama `on_ready` DE NOVO a cada reconexão. Uma noite com a rede oscilando
-    trancava as tabelas várias vezes, no mesmo banco em que os 4 workers do
-    gunicorn do site estavam fazendo o mesmo. É de onde vinham os deadlocks que
-    apareceram 3 vezes nos testes de 07/08.
+    Aqui pesava mais que no site: o `init_db` roda no `on_ready`, e o discord.py
+    chama `on_ready` DE NOVO a cada reconexão (desde 12/2026 ele só repete se tiver
+    falhado). Uma noite com a rede oscilando trancava as tabelas várias vezes, no
+    mesmo banco em que o site estava fazendo o mesmo. É de onde vinham os
+    deadlocks que apareceram 3 vezes nos testes de 07/08.
 
     Ler o information_schema é barato e não pega lock nenhum."""
     c.execute("""SELECT table_name, column_name FROM information_schema.columns
@@ -167,6 +238,8 @@ def init_db():
             net_value FLOAT DEFAULT 0.0, approved_by TEXT DEFAULT '',
             approved_at TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             finished_at TEXT DEFAULT '')''')
+        # Quantas vezes o depósito foi recusado. O envio atual é recusas + 1.
+        garantir_coluna('events', 'recusas', 'INTEGER NOT NULL DEFAULT 0')
         c.execute('''CREATE TABLE IF NOT EXISTS event_participants (
             id SERIAL PRIMARY KEY, event_id INTEGER NOT NULL,
             discord_id TEXT NOT NULL, username TEXT NOT NULL,
@@ -217,6 +290,8 @@ def init_db():
             conn.commit()
         except Exception as e:
             conn.rollback()
+            if getattr(conn, '_morta', False):
+                raise      # a conexão caiu: não é ticket duplicado, e o resto não roda
             print('[DB] indice tickets_um_aberto_v2 NAO criado: ' + repr(e), file=sys.stderr)
             print('[DB] provavelmente ha tickets abertos duplicados. Consulta pra achar:', file=sys.stderr)
             print("[DB]   SELECT discord_id, ticket_type, COUNT(*) FROM tickets "
@@ -315,21 +390,7 @@ def init_db():
         ]:
             c.execute('INSERT INTO guild_config (key,value) VALUES (%s,%s) ON CONFLICT (key) DO NOTHING', (key, value))
 
-        for perm, role in [
-            ('financial','Líder'),('financial','Vice Líder'),
-            ('events','Líder'),('events','Vice Líder'),('events','Officer'),
-            ('events','Sub Officer'),('events','Staff'),('events','Puxador de Conteúdo'),
-            ('recruit_tickets','Líder'),('recruit_tickets','Vice Líder'),('recruit_tickets','Officer'),
-            ('recruit_tickets','Sub Officer'),('recruit_tickets','Staff'),('recruit_tickets','Recrutador'),
-            ('support_tickets','Líder'),('support_tickets','Vice Líder'),('support_tickets','Officer'),
-            ('support_tickets','Sub Officer'),('support_tickets','Staff'),
-            ('saque_tickets','Líder'),('saque_tickets','Vice Líder'),
-            ('members','Líder'),('members','Vice Líder'),('members','Officer'),('members','Sub Officer'),
-            ('members','Staff'),('members','Recrutador'),('members','Puxador de Conteúdo'),('members','Membro'),
-            ('all','Líder'),('all','Vice Líder'),('all','Officer'),('all','Sub Officer'),
-            ('all','Staff'),('all','Recrutador'),('all','Puxador de Conteúdo'),('all','Membro'),('all','Forasteiro'),
-        ]:
-            c.execute('INSERT INTO permissions (permission,role_name) VALUES (%s,%s) ON CONFLICT DO NOTHING', (perm, role))
+        gravar_permissoes_padrao(c)
 
         for t, title, msg in [
             ('recrutamento','Recrutamento XnoMercy','Bem-vindo ao recrutamento!\n\n1. Nick no Albion\n2. Build principal\n3. Experiência com HCE/ZvZ/Raid\n4. Por que quer entrar na XnoMercy?'),
@@ -358,6 +419,99 @@ def init_db():
         print('[DB] PostgreSQL inicializado!')
     finally:
         release(conn)
+    arredondar_saldos_com_fracao()
+
+
+# ── Permissões padrão ──────────────────────────────────────────────────────────
+# Cada uma entra uma vez só. Eram gravadas de novo a cada boot, e a que a liderança
+# tirava com /configurar_permissao voltava no restart (SEG-16, revisão de 12/2026).
+# Permissão nova nesta lista entra no próximo boot.
+PERMISSOES_PADRAO = (
+    ('financial','Líder'),('financial','Vice Líder'),
+    ('events','Líder'),('events','Vice Líder'),('events','Officer'),
+    ('events','Sub Officer'),('events','Staff'),('events','Puxador de Conteúdo'),
+    ('recruit_tickets','Líder'),('recruit_tickets','Vice Líder'),('recruit_tickets','Officer'),
+    ('recruit_tickets','Sub Officer'),('recruit_tickets','Staff'),('recruit_tickets','Recrutador'),
+    ('support_tickets','Líder'),('support_tickets','Vice Líder'),('support_tickets','Officer'),
+    ('support_tickets','Sub Officer'),('support_tickets','Staff'),
+    ('saque_tickets','Líder'),('saque_tickets','Vice Líder'),
+    ('members','Líder'),('members','Vice Líder'),('members','Officer'),('members','Sub Officer'),
+    ('members','Staff'),('members','Recrutador'),('members','Puxador de Conteúdo'),('members','Membro'),
+    ('all','Líder'),('all','Vice Líder'),('all','Officer'),('all','Sub Officer'),
+    ('all','Staff'),('all','Recrutador'),('all','Puxador de Conteúdo'),('all','Membro'),('all','Forasteiro'),
+    ('regear','Líder'),('regear','Vice Líder'),('regear','Regear'),
+)
+MARCA_PERMISSOES = 'permissoes_padrao'      # no guild_config: as que já entraram
+
+
+def gravar_permissoes_padrao(c):
+    import json
+    chaves = {f'{perm}:{role}': (perm, role) for perm, role in PERMISSOES_PADRAO}
+    c.execute('SELECT value FROM guild_config WHERE key=%s', (MARCA_PERMISSOES,))
+    marca = c.fetchone()
+    if marca:
+        ja = set(json.loads(marca[0]))
+    else:
+        # 1ª vez com a marca. Tabela já em uso: o que falta nela foi tirado por
+        # alguém, e fica de fora. Tabela vazia é banco novo: entra tudo.
+        c.execute('SELECT 1 FROM permissions LIMIT 1')
+        ja = set(chaves) if c.fetchone() else set()
+    novas = [k for k in chaves if k not in ja]
+    for k in novas:
+        c.execute('INSERT INTO permissions (permission,role_name) VALUES (%s,%s) ON CONFLICT DO NOTHING', chaves[k])
+    if novas or not marca:
+        c.execute('INSERT INTO guild_config (key,value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value',
+                  (MARCA_PERMISSOES, json.dumps(sorted(ja | set(chaves)), ensure_ascii=False)))
+
+
+# ── BUG-D8 e DAD-03 (revisão de dezembro) ──────────────────────────────────────
+# Cinco saldos ficaram com fração de prata (ex.: 333.333,1111), de divisões de
+# julho a outubro, antes de o depósito cortar a fração. Nada cria fração nova, mas
+# zerar ou confiscar copiava os centavos para o extrato. Aprovado pela liderança em
+# 20/12/2026: arredondar uma vez, com lançamento de acerto.
+ACERTO_FRACAO = 'acerto_fracao_2026_12'
+
+
+def arredondar_saldos_com_fracao():
+    """Arredonda os saldos com fração, uma vez só, e lança a diferença no extrato.
+    Roda no fim do init_db, em transação própria: se falhar, nada muda, o erro vai
+    para o log e a próxima subida tenta de novo.
+
+    A trava põe em fila duas subidas ao mesmo tempo (no deploy, a versão nova liga
+    antes de a antiga sair), e a marca entra na mesma transação do acerto: a 2ª,
+    quando entra, já vê a marca. Restaurar uma cópia de antes do acerto traz a fração
+    de volta sem a marca, e o acerto roda de novo, como deve."""
+    conn = None
+    try:
+        conn = get_connection()
+        c = conn.cursor()
+        c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (ACERTO_FRACAO,))
+        c.execute('SELECT 1 FROM guild_config WHERE key=%s', (ACERTO_FRACAO,))
+        if c.fetchone():
+            return
+        # FOR UPDATE: um pagamento no mesmo instante espera a vez, e a diferença
+        # lançada é a do saldo que foi trocado de verdade.
+        c.execute('SELECT discord_id, balance FROM players WHERE balance <> round(balance) '
+                  'ORDER BY discord_id FOR UPDATE')
+        contas = c.fetchall()
+        for discord_id, antigo in contas:
+            novo = round(antigo)
+            c.execute('UPDATE players SET balance=%s WHERE discord_id=%s', (novo, discord_id))
+            _inserir_extrato(c, discord_id, novo - antigo, (
+                'adjustment', 'Acerto: saldo arredondado para prata inteira (centavos de divisões antigas)',
+                'acerto automático'))
+        # O aviso de saída guarda uma cópia do saldo, e o confisco tira no máximo ela.
+        c.execute("UPDATE member_departures SET balance=round(balance) "
+                  "WHERE status='pending' AND balance <> round(balance)")
+        c.execute('INSERT INTO guild_config (key,value) VALUES (%s,%s)',
+                  (ACERTO_FRACAO, f'{len(contas)} saldo(s) arredondado(s)'))
+        conn.commit()
+        if contas:
+            print(f'[DB] {len(contas)} saldo(s) com fração arredondado(s), com lançamento no extrato (BUG-D8)')
+    except Exception as e:
+        print(f'[DB] acerto dos saldos com fração falhou, nada mudou: {e!r}', file=sys.stderr)
+    finally:
+        release(conn)
 
 
 # ── BUG-D1 (revisão de dezembro) ───────────────────────────────────────────────
@@ -370,6 +524,9 @@ INICIO_EVENTOS_BOT = 1_000_000
 # com o número de um evento do site que tem participantes. Decisão da liderança
 # em 20/12: encerrar sem depósito.
 EVENTOS_ENCERRADOS_BUG_D1 = (1, 4, 8, 11, 14, 15, 16, 17, 18)
+# Os 2 que esperavam aprovação, encerrados para o botão antigo não pagar: o #5 era
+# teste, e o #10 (dungeon de 16/08/2026) foi pago por fora (liderança, 22/12).
+EVENTOS_PENDENTES_ENCERRADOS = (5, 10)
 
 
 def garantir_contador_eventos(c):
@@ -394,9 +551,10 @@ def garantir_contador_eventos(c):
 
 def encerrar_eventos_bug_d1(c):
     c.execute("UPDATE events SET status='closed', approved_by=%s, approved_at=%s "
-              "WHERE id = ANY(%s) AND status IN ('active', 'finished') RETURNING id",
+              "WHERE (id = ANY(%s) AND status IN ('active', 'finished')) "
+              "OR (id = ANY(%s) AND status = 'pending') RETURNING id",
               ('encerrado sem depósito (revisão 12/2026, BUG-D1)', datetime.now().isoformat(),
-               list(EVENTOS_ENCERRADOS_BUG_D1)))
+               list(EVENTOS_ENCERRADOS_BUG_D1), list(EVENTOS_PENDENTES_ENCERRADOS)))
     ids = sorted(r[0] for r in c.fetchall())
     if ids:
         print(f'[DB] {len(ids)} evento(s) antigo(s) do bot encerrado(s) sem depósito (BUG-D1): '
@@ -450,12 +608,12 @@ def get_saldos_divergentes():
     deu pra ler (mesma convenção do get_permission_roles: None é "não sei", que
     é diferente de "está tudo certo").
 
-    Existe por causa da auditoria de 08/08/2026, que encontrou 811.641.467 de
-    prata sem lastro no extrato — dinheiro que ESTÁ nas contas certas, mas cuja
+    Existe por causa da auditoria de 08/08/2026, que encontrou centenas de milhões
+    de prata sem lastro no extrato — dinheiro que ESTÁ nas contas certas, mas cuja
     entrada nunca foi lançada. Duas origens, e a aritmética fechou exata:
 
-      +804.821.478  a conta do banco da guild, alimentada por fora
-      +  6.819.989  11 pessoas × 619.999, uma operação que nunca virou lançamento
+      - a conta do banco da guild, alimentada por fora (quase tudo)
+      - 11 pessoas com a mesma diferença, uma operação que nunca virou lançamento
 
     Não havia nada que percebesse isso: só o test_regressao cobre o caminho do
     split, e o que furou não passou por lá. Uma conta que não fecha é a única
@@ -555,6 +713,7 @@ def remove_permission_role(permission, role_name):
         release(conn)
 
 def get_all_permissions():
+    """{permissão: [cargos]}, para o /ver_permissoes; None se o banco falhar."""
     conn = get_connection()
     try:
         c = conn.cursor()
@@ -565,7 +724,7 @@ def get_all_permissions():
         return result
     except Exception as e:
         print(f'[get_all_permissions] {e!r}', file=sys.stderr)
-        return {}
+        return None
     finally:
         release(conn)
 
@@ -607,11 +766,11 @@ def buscar_jogador_por_nome(termo, limite=10):
     Busca com ILIKE %termo% de proposito, nao igualdade. Dois motivos:
 
       1. o nome guardado as vezes carrega o prefixo do cargo do Discord
-         ("[NM] snook222"), entao igualdade com "snook222" nao acharia nada;
+         ("[NM] pedra222"), entao igualdade com "pedra222" nao acharia nada;
       2. quem procura raramente lembra o nome exato com maiuscula e numero.
 
-    Ordena os que COMECAM com o termo primeiro: procurando "snook", o "snook222"
-    vem antes de "xxsnookxx".
+    Ordena os que COMECAM com o termo primeiro: procurando "pedra", o "pedra222"
+    vem antes de "xxpedraxx".
     """
     termo = (termo or '').strip()
     if len(termo) < 2:
@@ -656,8 +815,10 @@ def rastrear_discord_id(discord_id):
         consultas = [
             ('players', 'SELECT username, balance FROM players WHERE discord_id=%s'),
             ('transactions',
+             # HAVING: sem ele o zero voltava como uma linha, e quem não tem nada
+             # aparecia em "transactions" em vez de "Nenhum registro no banco".
              'SELECT COUNT(*), MIN(created_at), MAX(created_at), SUM(amount) '
-             'FROM transactions WHERE discord_id=%s'),
+             'FROM transactions WHERE discord_id=%s HAVING COUNT(*) > 0'),
             ('member_departures',
              'SELECT username, status, balance FROM member_departures '
              'WHERE discord_id=%s ORDER BY id DESC LIMIT 3'),
@@ -672,6 +833,7 @@ def rastrear_discord_id(discord_id):
             ('purge_strikes',
              'SELECT albion_nick, strikes FROM purge_strikes WHERE discord_id=%s'),
         ]
+        falhou = False
         for tabela, sql in consultas:
             try:
                 c.execute(sql, (str(discord_id),))
@@ -684,9 +846,15 @@ def rastrear_discord_id(discord_id):
                             achados['nomes'].append(n.strip())
             except Exception as e:
                 # Tabela que nao existe mais (ou coluna renomeada) nao pode derrubar
-                # a busca inteira — registra e segue pras outras.
+                # a busca inteira — registra e segue pras outras. O rollback e' o que
+                # deixa seguir: sem ele o Postgres recusava todas as seguintes.
                 print(f'[rastrear] {tabela}: {e!r}', file=sys.stderr)
-        return achados
+                if getattr(conn, '_morta', False):
+                    raise
+                conn.rollback()
+                falhou = True
+        # Sem ler tudo, nao da' pra afirmar que nao ha registro nenhum.
+        return None if falhou and not achados['fontes'] else achados
     except Exception as e:
         print(f'[rastrear_discord_id] {e!r}', file=sys.stderr)
         return None
@@ -879,14 +1047,19 @@ def transfer_balance(from_id, from_name, to_id, to_name, amount, note=''):
         conn.commit()
         return True, novo_saldo
     except Exception:
-        try: conn.rollback()
-        except Exception: pass
+        desfazer(conn)
         raise
     finally:
         release(conn)
 
+def _travar_saldo(c, discord_id):
+    """Espera quem estiver mexendo neste saldo e segura a linha até o commit. O UPDATE sozinho também
+    espera, mas o `old` dele traz o saldo de antes do outro lançamento, e o extrato não batia (22/12)."""
+    c.execute('SELECT 1 FROM players WHERE discord_id=%s FOR UPDATE', (discord_id,))
+
+
 def zero_player_balance(discord_id, username, extrato=None):
-    """Zera o saldo e devolve quanto tinha ANTES, numa query só. Sem isso, dois
+    """Zera o saldo e devolve quanto tinha ANTES, com a linha travada. Sem isso, dois
     admins zerando ao mesmo tempo liam o mesmo saldo antigo e cada um registrava
     uma transação de -saldo, dobrando o débito no extrato (o saldo final ficava
     certo, mas o histórico de auditoria mentia)."""
@@ -894,6 +1067,7 @@ def zero_player_balance(discord_id, username, extrato=None):
     conn = get_connection()
     try:
         c = conn.cursor()
+        _travar_saldo(c, discord_id)
         # O self-join com `FROM players old` deixa o RETURNING enxergar o valor
         # ANTES do update (RETURNING sozinho só devolve o valor novo, que aqui é
         # sempre 0). Padrão documentado do Postgres pra "troca e me diz o antigo".
@@ -912,6 +1086,7 @@ def zero_player_balance(discord_id, username, extrato=None):
         release(conn)
 
 def get_all_balances():
+    """Quem tem saldo, do maior para o menor; None se o banco falhar."""
     conn = get_connection()
     try:
         c = conn.cursor()
@@ -922,7 +1097,7 @@ def get_all_balances():
         return [{'discord_id': r[0], 'username': r[1], 'balance': r[2]} for r in c.fetchall()]
     except Exception as e:
         print(f'[get_all_balances] {e!r}', file=sys.stderr)
-        return []
+        return None
     finally:
         release(conn)
 
@@ -990,11 +1165,16 @@ def update_event_voice(event_id, voice_channel_id):
         release(conn)
 
 def finish_event(event_id):
+    """Encerra só o evento ainda ativo; True para quem encerrou. Sem a condição, o segundo clique em
+    Finalizar refazia tudo, e um atrasado tirava da aprovação o depósito já enviado."""
     conn = get_connection()
     try:
         c = conn.cursor()
-        c.execute("UPDATE events SET status='finished', finished_at=%s WHERE id=%s", (datetime.now().isoformat(), event_id))
+        c.execute("UPDATE events SET status='finished', finished_at=%s WHERE id=%s AND status='active'",
+                  (datetime.now().isoformat(), event_id))
+        encerrou = c.rowcount > 0
         conn.commit()
+        return encerrou
     finally:
         release(conn)
 
@@ -1005,16 +1185,18 @@ def deposit_event(event_id, total, repair, net):
     lia o status 'active' nos dois antes de qualquer um gravar, e ambos passavam a
     checagem e postavam sua PRÓPRIA mensagem de aprovação (valores podendo divergir
     se o valor digitado mudou entre as duas chamadas) — confuso pra quem aprova, e
-    arriscava aprovar o valor errado por engano. Retorna True só pra quem venceu a
-    corrida."""
+    arriscava aprovar o valor errado por engano. Quem vence a corrida recebe o número
+    do envio (1, e um a mais a cada recusa); quem perde, 0. O número vai na mensagem do
+    #financeiro, e só a do envio atual aprova ou recusa."""
     conn = get_connection()
     try:
         c = conn.cursor()
         c.execute("UPDATE events SET status='pending', total_value=%s, repair_value=%s, net_value=%s "
-                   "WHERE id=%s AND status IN ('active','finished')", (total, repair, net, event_id))
-        won = c.rowcount > 0
+                   "WHERE id=%s AND status IN ('active','finished') RETURNING recusas + 1",
+                   (total, repair, net, event_id))
+        envio = c.fetchone()
         conn.commit()
-        return won
+        return envio[0] if envio else 0
     finally:
         release(conn)
 
@@ -1034,31 +1216,36 @@ def undo_deposit_event(event_id, status_anterior):
     finally:
         release(conn)
 
-def approve_event(event_id, approved_by):
+def approve_event(event_id, approved_by, envio):
     """
     UPDATE condicional (WHERE status='pending') — atômico no Postgres, fecha a
     janela de corrida onde 2 cliques quase simultâneos no botão "Aprovar" passavam
     os dois pela checagem de status antes de qualquer um gravar, dobrando a prata
     creditada. Retorna True só se ESTE chamador venceu a corrida (rowcount==1).
+    `envio` é o número que o deposit_event deu: a mensagem de um envio já recusado não
+    paga o seguinte, que tem outros valores.
     """
     conn = get_connection()
     try:
         c = conn.cursor()
         c.execute("UPDATE events SET status='approved', approved_by=%s, approved_at=%s "
-                   "WHERE id=%s AND status='pending'", (approved_by, datetime.now().isoformat(), event_id))
+                   "WHERE id=%s AND status='pending' AND recusas + 1 = %s",
+                   (approved_by, datetime.now().isoformat(), event_id, envio))
         won = c.rowcount > 0
         conn.commit()
         return won
     finally:
         release(conn)
 
-def reject_event(event_id, rejected_by):
-    """Mesmo padrão condicional do approve_event, pra não reaprovar depois de recusado."""
+def reject_event(event_id, envio):
+    """Devolve o evento para 'finished': o puxador corrige e envia de novo, como o split
+    recusado no site (liderança, 22/12/2026). Ficava 'rejected' para sempre, e para pagar era
+    preciso criar outro. Mesmo padrão condicional do approve_event."""
     conn = get_connection()
     try:
         c = conn.cursor()
-        c.execute("UPDATE events SET status='rejected', approved_by=%s, approved_at=%s "
-                   "WHERE id=%s AND status='pending'", (rejected_by, datetime.now().isoformat(), event_id))
+        c.execute("UPDATE events SET status='finished', recusas = recusas + 1 "
+                   "WHERE id=%s AND status='pending' AND recusas + 1 = %s", (event_id, envio))
         won = c.rowcount > 0
         conn.commit()
         return won
@@ -1088,17 +1275,6 @@ def add_event_participant(event_id, discord_id, username, weight=100.0):
             c.execute('UPDATE event_participants SET username=%s WHERE event_id=%s AND discord_id=%s', (username, event_id, discord_id))
             conn.commit()
             return False
-    finally:
-        release(conn)
-
-def remove_event_participant(event_id, discord_id):
-    conn = get_connection()
-    try:
-        c = conn.cursor()
-        c.execute('DELETE FROM event_participants WHERE event_id=%s AND discord_id=%s', (event_id, discord_id))
-        changed = c.rowcount > 0
-        conn.commit()
-        return changed
     finally:
         release(conn)
 
@@ -1180,10 +1356,7 @@ def reopen_ticket_db(channel_id):
         conn.commit()
         return ok
     except Exception as e:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         print(f'[reopen_ticket_db] {channel_id}: {e!r}', file=sys.stderr)
         return False
     finally:
@@ -1191,7 +1364,7 @@ def reopen_ticket_db(channel_id):
 
 
 def get_closed_tickets():
-    """Tickets fechados, pro /arquivar saber quais canais apagar."""
+    """Tickets fechados, pro /arquivar saber quais canais apagar; None se o banco falhar."""
     conn = get_connection()
     try:
         c = conn.cursor()
@@ -1201,7 +1374,7 @@ def get_closed_tickets():
                 for r in c.fetchall()]
     except Exception as e:
         print(f'[get_closed_tickets] {e!r}', file=sys.stderr)
-        return []
+        return None
     finally:
         release(conn)
 
@@ -1219,10 +1392,7 @@ def delete_tickets(channel_ids):
         conn.commit()
         return n
     except Exception as e:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         print(f'[delete_tickets] {e!r}', file=sys.stderr)
         return 0
     finally:
@@ -1313,10 +1483,7 @@ def reservar_ticket(discord_id, username, ticket_type):
         conn.commit()
         return tid
     except Exception as e:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         # Mesma separação do assign_slot: só a colisão no índice é "já tem um
         # aberto". Sem isso, banco fora do ar fazia a pessoa ler "Você já tem um
         # ticket aberto" sem ter nenhum — e ela não teria como abrir.
@@ -1381,19 +1548,6 @@ def set_welcome_config(title, message, channel_id=''):
         c = conn.cursor()
         c.execute('INSERT INTO welcome_config (id,title,message,channel_id) VALUES (1,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET title=%s, message=%s, channel_id=%s', (title, message, channel_id, title, message, channel_id))
         conn.commit()
-    finally:
-        release(conn)
-
-# ── Event Templates ────────────────────────────────────────────────────────────
-def get_event_templates():
-    conn = get_connection()
-    try:
-        c = conn.cursor()
-        c.execute('SELECT id, name, title, description, slots FROM event_templates ORDER BY name')
-        return [{'id':r[0],'name':r[1],'title':r[2],'description':r[3],'slots':r[4]} for r in c.fetchall()]
-    except Exception as e:
-        print(f'[get_event_templates] {e!r}', file=sys.stderr)
-        return []
     finally:
         release(conn)
 
@@ -1536,21 +1690,37 @@ def get_extrato_do_dia(dias_atras=0):
     Nasceu de "quero o extrato dos eventos depositados hoje" — que ate' entao
     exigia consultar o banco na mao. Ver _hora_brt_texto sobre o fuso.
 
+    O dia do evento é o da aprovação (ou da recusa), que é quando a prata cai na
+    conta; o que ainda espera fica no dia do envio. Usava sempre o envio: enviado de
+    noite e aprovado de manhã, o evento saía num dia e o pagamento no outro. Os
+    eventos do próprio bot (/depositar_evento) entram juntos, porque o loot deles está
+    na mesma movimentação (BUG-D9, revisão de 12/2026).
+
     Devolve (splits, movimentacao). 'quando' de cada split ja' vem em Brasilia.
     """
     conn = get_connection()
     try:
         c = conn.cursor()
         alvo = f"(NOW() AT TIME ZONE 'America/Sao_Paulo')::date - {int(dias_atras)}"
-        quando = _hora_brt_utc('p.submitted_at')
+        quando = _hora_brt_utc('COALESCE(p.reviewed_at, p.submitted_at)')
+        # approved_at é texto SEM fuso, em UTC (o approve_event grava datetime.now()).
+        quando_bot = _hora_brt_utc("(CASE WHEN ev.approved_at ~ '^[0-9]{4}-' THEN ev.approved_at::timestamp END)")
         c.execute(f"""
             SELECT p.id, e.title, p.total_loot, p.repair_cost, p.guild_tax_pct,
                    p.vendor_tax_pct, p.per_player, p.num_players, p.submitted_by,
-                   p.reviewed_by, p.status, {quando}
+                   p.reviewed_by, p.status, {quando} AS quando
             FROM pending_splits p
             LEFT JOIN scheduled_events e ON e.id = p.event_id
             WHERE ({quando})::date = {alvo}
-            ORDER BY p.submitted_at""")
+            UNION ALL
+            SELECT ev.id, ev.title, ev.total_value, ev.repair_value, NULL, NULL,
+                   TRUNC(ev.net_value / NULLIF(n.gente, 0)), n.gente, ev.creator_name,
+                   ev.approved_by, ev.status, {quando_bot}
+            FROM events ev
+            CROSS JOIN LATERAL (SELECT COUNT(*) AS gente FROM event_participants x
+                                WHERE x.event_id = ev.id) n
+            WHERE ev.status = 'approved' AND ({quando_bot})::date = {alvo}
+            ORDER BY quando""")
         splits = [{'id': r[0], 'titulo': r[1] or f'evento {r[0]}', 'loot': r[2],
                    'reparo': r[3] or 0, 'taxa_guild': r[4], 'taxa_vendedor': r[5],
                    'por_player': r[6], 'players': r[7], 'enviou': r[8],
@@ -1666,10 +1836,7 @@ def save_split_participants(event_id, participants, event_title=''):
         c.execute("UPDATE scheduled_events SET status='split_done' WHERE id=%s", (event_id,))
         conn.commit()
     except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         raise
     finally:
         release(conn)
@@ -1705,10 +1872,7 @@ def credit_event_participants(event_id, event_title, creditos, created_by):
                       (discord_id, valor, desc, created_by))
         conn.commit()
     except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         raise
     finally:
         release(conn)
@@ -1833,6 +1997,65 @@ def registro_fila_tirar(discord_id):
         release(conn)
 
 
+# ── Vínculo Discord -> personagem (SEG-12, revisão de dezembro) ─────────────────
+# Quem é quem vinha do apelido, que muda e se repete. Fica no guild_config, uma
+# chave por pessoa: assim já vai na cópia diária e volta na restauração.
+VINCULO = 'personagem:'
+
+
+def vincular_personagem(discord_id, personagem):
+    """Registro feito: esta conta do Discord é este personagem. O último registro
+    vale: a conta antiga que tinha o mesmo personagem perde o vínculo."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        chave = VINCULO + str(discord_id)
+        c.execute('DELETE FROM guild_config WHERE key LIKE %s AND key <> %s AND LOWER(value) = LOWER(%s)',
+                  (VINCULO + '%', chave, personagem))
+        c.execute('''INSERT INTO guild_config (key, value) VALUES (%s, %s)
+                     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value''', (chave, personagem))
+        conn.commit()
+    finally:
+        release(conn)
+
+
+def vincular_quem_falta(pares):
+    """[(discord_id, personagem)] de quem se registrou antes de o vínculo existir.
+    Só preenche o que falta: não troca vínculo nem dá a alguém o personagem que já
+    é de outra conta. Devolve quantos gravou."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT key FROM guild_config WHERE key LIKE %s', (VINCULO + '%',))
+        ja = {r[0] for r in c.fetchall()}
+        novos = 0
+        for discord_id, personagem in pares:
+            if VINCULO + str(discord_id) in ja:
+                continue
+            c.execute('''INSERT INTO guild_config (key, value)
+                         SELECT CAST(%s AS TEXT), CAST(%s AS TEXT) WHERE NOT EXISTS (
+                           SELECT 1 FROM guild_config WHERE key LIKE %s AND LOWER(value) = LOWER(%s))
+                         ON CONFLICT (key) DO NOTHING''',
+                      (VINCULO + str(discord_id), personagem, VINCULO + '%', personagem))
+            novos += c.rowcount
+        conn.commit()
+        return novos
+    finally:
+        release(conn)
+
+
+def personagens_vinculados():
+    """{discord_id: personagem}. Erro de banco propaga: sem saber quem é quem, é
+    melhor parar do que agir na pessoa errada."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT key, value FROM guild_config WHERE key LIKE %s', (VINCULO + '%',))
+        return {chave[len(VINCULO):]: valor for chave, valor in c.fetchall()}
+    finally:
+        release(conn)
+
+
 # ── Confisco de saldo (membro saiu do servidor) ─────────────────────────────────
 def create_member_departure(discord_id, username, balance):
     conn = get_connection()
@@ -1901,6 +2124,7 @@ def confiscar_saida(departure_id, por):
             conn.rollback()
             return None
         discord_id, do_aviso = row[0], float(row[1] or 0)
+        _travar_saldo(c, discord_id)
         c.execute('UPDATE players p SET balance = p.balance - LEAST(GREATEST(p.balance, 0), %s) '
                   'FROM players old WHERE p.discord_id=%s AND old.discord_id=p.discord_id '
                   'RETURNING old.balance - p.balance', (do_aviso, discord_id))
@@ -2002,10 +2226,7 @@ def assign_slot(event_id, slot_number, discord_id, username):
         conn.commit()
         return 'ok'
     except Exception as e:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         # Colisão no índice único = alguém pegou o slot primeiro, e isso é
         # tráfego normal. Só ESSE caso é "ocupado"; qualquer outro erro tem que
         # aparecer, senão uma queda do banco vira "slot já está ocupado" pro
@@ -2035,10 +2256,7 @@ def unassign_slot(event_id, slot_number, discord_id):
         conn.commit()
         return changed
     except Exception as e:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         print(f'[unassign_slot] evento={event_id} slot={slot_number} {e!r}', file=sys.stderr)
         return None
     finally:
@@ -2161,10 +2379,7 @@ def delete_scheduled_event(event_id):
         print(f'[delete_scheduled_event] evento {event_id} apagado')
         return True
     except Exception as e:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        desfazer(conn)
         print(f'[delete_scheduled_event] {event_id}: {e!r}', file=sys.stderr)
         return False
     finally:

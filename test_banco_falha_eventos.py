@@ -91,7 +91,7 @@ class CanalPainel:
 
 
 cog = se.ScheduledEventsCog.__new__(se.ScheduledEventsCog)
-cog._paineis_sumidos, cog._travas_painel = set(), {}
+cog._paineis_sumidos, cog._travas_painel, cog._redesenho_na_fila = set(), {}, set()
 cog.bot = types.SimpleNamespace(get_channel=lambda i: CanalPainel(), guilds=[])
 cog._emojis_armas = lambda: {}
 orig_get_sched = database.get_scheduled_event
@@ -185,7 +185,7 @@ se.can_manage_events = lambda m: m.display_name == 'Staff'
 
 
 def autor(i, nome, membro=True):
-    a = types.SimpleNamespace(id=i, display_name=nome, bot=False)
+    a = types.SimpleNamespace(id=i, display_name=nome, name=nome.lower(), bot=False)
     if membro:
         a.roles = []
     return a
@@ -212,7 +212,7 @@ class Topico:
 
 cog.bot = types.SimpleNamespace(get_channel=lambda i: Topico(), guilds=[])
 cog._update_embed = lambda i: asyncio.sleep(0)
-evento = {'id': 1, 'thread_id': '50', 'slots': '[' + ','.join(['{"name":"x"}'] * 8) + ']', 'created_by': 'Puxador'}
+evento = {'id': 1, 'thread_id': '50', 'slots': '[' + ','.join(['{"name":"x"}'] * 8) + ']', 'created_by': 'puxador'}
 asyncio.run(cog._reopen_event(evento))
 checar(3 not in ocupados, f'Fulano, tirado pela staff com "-3 @Fulano", continua fora ({ocupados})')
 checar(5 not in ocupados, 'Beltrano, tirado pelo "-5" do puxador, continua fora')

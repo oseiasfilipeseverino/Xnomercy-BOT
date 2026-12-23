@@ -15,17 +15,17 @@ O QUE ELE NAO FAZ
     pra auditar enquanto ninguem edita o passado dele.
 
 POR QUE AS CONTAS NAO FECHAVAM
-    A auditoria de 08/08/2026 achou 811.641.467 de prata sem lastro: dinheiro
-    que ESTA nas contas certas, mas cuja entrada nunca foi lancada. Todas as 12
-    diferencas eram POSITIVAS — saldo maior que o extrato. Ninguem estava com
+    A auditoria de 08/08/2026 achou centenas de milhoes de prata sem lastro:
+    dinheiro que ESTA nas contas certas, mas cuja entrada nunca foi lancada. Todas
+    as 12 diferencas eram POSITIVAS — saldo maior que o extrato. Ninguem estava com
     prata faltando; o que faltava era o lancamento explicando de onde veio.
 
     Duas origens, e a aritmetica fechou exata:
 
-        +804.821.478   a conta do banco da guild, alimentada por fora
-        +  6.819.989   11 pessoas x 619.999, uma operacao que nunca virou lancamento
+        - a conta do banco da guild, alimentada por fora (quase tudo)
+        - 11 pessoas com a mesma diferenca, uma operacao que nunca virou lancamento
 
-    A busca A2 daquela auditoria procurou transacao de valor 619.999 no extrato
+    A busca A2 daquela auditoria procurou transacao com esse valor no extrato
     inteiro e voltou "(nada)". Nao foi lancamento pela metade: a operacao
     passou inteira por fora do caminho que grava extrato.
 
@@ -255,7 +255,10 @@ def main():
 
         conn.commit()
     except Exception as e:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            pass      # conexao caida: o servidor desfaz sozinho. O erro que importa e' o de cima
         print(f'\nFALHOU — nada foi gravado: {e}', file=sys.stderr)
         sys.exit(1)
 

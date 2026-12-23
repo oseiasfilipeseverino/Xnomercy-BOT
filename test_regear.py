@@ -62,6 +62,13 @@ checar(itens[2]['item_id'] == '' and itens[2]['nome'] == 'Peito qualquer de plac
        'slot com nome livre entra só com o nome')
 checar(R.itens_da_build('lixo', 7, 0) == [] and R.itens_da_build('[1]', 7, 0) == [],
        'items_json quebrado não derruba')
+# 7 builds do site repetem a arma de duas mãos na off-hand. Antes, a cópia entrava
+# como texto e a busca do catálogo a transformava numa segunda arma na compra.
+arco = {'item_id': 'T8_2H_LONGBOW_UNDEAD', 'name': 'Arco Sussurrante do Ancião'}
+espelhada = R.itens_da_build(json.dumps({'main_hand': arco, 'off_hand': dict(arco)}), 8, 0)
+checar([i['slot'] for i in espelhada] == ['main_hand'],
+       f'arma de duas mãos repetida na off-hand não vira segunda arma '
+       f'({[(i["slot"], i["item_id"] or i["nome"]) for i in espelhada]})')
 
 print('\n-- peça no slot errado (importador do site, 17/11)')
 checar(R.corrigir_slot('armor', 'T8_HEAD_LEATHER_HELL@1') == 'T8_ARMOR_LEATHER_HELL@1',
@@ -249,8 +256,8 @@ checar(R.botoes_do_status('montando') == R.DO_PLAYER and R.botoes_do_status('env
 
 # ── botões ────────────────────────────────────────────────────────────────────
 import tickets
-for dn, un, esperado in [('[NM] GH0STY22', 'x', 'gh0sty22'), ('[Vice] Plodyzin 🏹', 'y', 'plodyzin'),
-                         ('🔥🔥', 'ketchup_99', 'ketchup_99')]:
+for dn, un, esperado in [('[NM] N3V0A22', 'x', 'n3v0a22'), ('[Vice] Ventoz 🏹', 'y', 'ventoz'),
+                         ('🔥🔥', 'usuario_99', 'usuario_99')]:
     nome = tickets.nome_do_canal(types.SimpleNamespace(display_name=dn, name=un))
     checar(nome == esperado, f'canal do ticket usa o apelido do servidor: {dn!r} -> {nome!r}')
 
@@ -437,6 +444,29 @@ async def rodar():
     add = [a for n, a in chamadas if n == 'add_item']
     checar(add and add[0][9][0]['item_id'] == 'T7_SHOES_PLATE_SET1' and add[0][5] == 2,
            'bota trashada continua entrando')
+    # BUG-R2: nome que serve para mais de um item não escolhe sozinho.
+    market._search_items = lambda texto, n: [('T8_MAIN_MACE', 'Maça do Ancião'),
+                                             ('T8_MAIN_MACE_HELL', 'Maça de Íncubo do Ancião'),
+                                             ('T8_2H_MACE', 'Maça Pesada do Ancião')]
+    chamadas.clear()
+    i = inter(uid=111, staff=False)
+    m = R.TrashModal(5)
+    m.item._value, m.tier._value, m.qtd._value = 'Maça', '8.0', '1'
+    await m.on_submit(i)
+    checar(not any(n == 'add_item' for n, _ in chamadas)
+           and any('Maça de Íncubo' in (x or '') and 'nome completo' in (x or '') for x in i.response.msgs),
+           f'trash "Maça": não escolhe sozinho e mostra as opções ({i.response.msgs[-1:]})')
+    # Banco fora na busca do catálogo (None): o item entra como texto, para a staff ler.
+    market._search_items = lambda texto, n: None
+    chamadas.clear()
+    i = inter(uid=111, staff=False)
+    m = R.TrashModal(5)
+    m.item._value, m.tier._value, m.qtd._value = 'Bota de Soldado', '7.0', '1'
+    await m.on_submit(i)
+    add = [a for n, a in chamadas if n == 'add_item']
+    checar(add and add[0][9][0]['item_id'] == '' and add[0][9][0]['nome'] == 'Bota de Soldado',
+           'trash sem conseguir ler o catálogo: entra como texto')
+    checar(R._buscar_no_catalogo('Bota de Soldado') is None, 'e a busca automática deixa para a próxima')
     market._search_items = busca_orig
 
     # Botão Recusar abre o formulário na hora (sem consultar nada antes).
@@ -538,6 +568,7 @@ async def rodar():
     canal = Canal()
     canal.guild = types.SimpleNamespace(id=1, get_member=lambda x: None, get_channel=lambda x: None)
     R.pedidos_em_aberto = fake('pedidos_em_aberto')
+    R.desmarcar_sem_ticket_reaberto = fake('desmarcar_sem_ticket_reaberto')
     estado['pedidos_em_aberto'] = []
     cog = R.RegearCog.__new__(R.RegearCog)
     cog.bot = types.SimpleNamespace(get_channel=lambda cid: canal if cid == 9 else None, guilds=[canal.guild])
@@ -580,7 +611,7 @@ async def rodar():
     # Ticket parado: lembra em 24h, fecha em 48h.
     R.pedidos_parados = fake('pedidos_parados')
     R.marcar_lembrete = fake('marcar_lembrete')
-    estado.update(pedidos_parados=[(5, '9', '111', False)], marcar_lembrete=True)
+    estado.update(pedidos_parados=[(5, '9', '111', False, 'montando')], marcar_lembrete=True)
     canal.msgs.clear(); arquivados.clear()
     await cog._tickets_parados()
     checar(any('<@111>' in (m or '') and 'não foi enviado' in (m or '') for m in canal.msgs) and not arquivados,
@@ -589,10 +620,21 @@ async def rodar():
     canal.msgs.clear()
     await cog._tickets_parados()
     checar(not canal.msgs, 'já lembrado: não lembra de novo')
-    estado['pedidos_parados'] = [(5, '9', '111', True)]
+    estado['pedidos_parados'] = [(5, '9', '111', True, 'montando')]
     await cog._tickets_parados()
     checar(arquivados and arquivados[-1] is canal and any('fechado' in (m or '') for m in canal.msgs),
            'pedido parado 48h: avisa e fecha o ticket')
+    # Recusado e não reenviado (BUG-R10): o aviso fala da recusa.
+    estado.update(pedidos_parados=[(5, '9', '111', False, 'recusado')], marcar_lembrete=True)
+    canal.msgs.clear(); arquivados.clear()
+    await cog._tickets_parados()
+    checar(any('recusado' in (m or '') and 'reenvi' in (m or '') for m in canal.msgs) and not arquivados,
+           'recusado parado 24h: lembra da recusa e não fecha')
+    estado['pedidos_parados'] = [(5, '9', '111', True, 'recusado')]
+    canal.msgs.clear()
+    await cog._tickets_parados()
+    checar(arquivados and any('recusado sem ser reenviado' in (m or '') for m in canal.msgs),
+           'recusado parado 48h: avisa e fecha o ticket')
 
     # Pedido vazio não envia.
     estado.update(get_itens=[])
@@ -630,6 +672,47 @@ arma = next(c for c in compra if 'HAMMER' in c['item_id'])
 checar(arm['item_id'] == 'T7_ARMOR_PLATE_SET3@2' and arm['tier'] == '7.2',
        f"compra: a armadura 8.1 usa os equivalentes de 8.1 (7.2), não os de 8.0 ({arm['item_id']})")
 checar(arma['item_id'] == 'T7_MAIN_HAMMER@1', f"compra: a arma 8.0 continua nos equivalentes de 8.0 ({arma['item_id']})")
+
+# BUG-R7 (revisão de 12/2026): a peça da classe só no nome sumia do upgrade, calada,
+# e o preço da peça 8.1 não era consultado (saía 0).
+so_nome = R.itens_da_build(json.dumps({'main_hand': {'item_id': 'T8_MAIN_HAMMER', 'name': 'Martelo'},
+                                       'armor': {'name': 'Armadura de Guardião'}}), 8, 0)
+tank2, rot2 = R.aplicar_upgrade(so_nome, 'tank')
+peito2 = next(i for i in tank2 if i['slot'] == 'armor')
+checar(rot2 == 'armadura 8.1' and peito2.get('tier') == '8.1',
+       f'armadura só no nome: entra digitada, em 8.1 ({peito2}, {rot2!r})')
+compra2 = R.calcular_compra({'tier': 8, 'enc': 0, 'qtd': 1, 'itens_json': json.dumps(tank2)}, {}, {})
+checar([c['tier'] for c in compra2 if not c['item_id']] == ['8.1'], f'na compra, a armadura digitada sai em 8.1 ({compra2})')
+consultados = []
+R.precos_lymhurst = lambda ids: consultados.extend(ids) or {}
+estado['nomes_pt'] = {}
+asyncio.run(R.calcular_compras([{'id': 1, 'tier': 8, 'enc': 0, 'qtd': 1, 'itens_json': json.dumps(tank)}]))
+checar('T8_ARMOR_PLATE_SET3@1' in consultados and 'T7_ARMOR_PLATE_SET3@2' in consultados,
+       f'o preço da armadura 8.1 é consultado, com os equivalentes de 8.1 ({sorted(consultados)})')
+R.precos_lymhurst = lambda ids: precos
+
+
+async def upgrade_sem_peca():
+    guardados = R.get_build, R.add_item, R.atualizar_carrinho
+    R.get_build = lambda bid: {'id': bid, 'name': 'Martelo Tank', 'funcao': 'tank', 'items_json': json.dumps(
+        {'main_hand': {'item_id': 'T8_MAIN_HAMMER', 'name': 'Martelo'}})}
+    R.add_item = fake('add_item')
+
+    async def carrinho(*a):
+        pass
+    R.atualizar_carrinho = carrinho
+    estado.update(add_item=1, nomes_pt={})
+    chamadas.clear()
+    try:
+        texto = await R.adicionar_build(types.SimpleNamespace(channel=None), 5, 8, 0, build_id=7, upgrade=True)
+    finally:
+        R.get_build, R.add_item, R.atualizar_carrinho = guardados
+    return texto, [a for n, a in chamadas if n == 'add_item']
+
+texto_up, add_up = asyncio.run(upgrade_sem_peca())
+checar('upgrade' in texto_up and 'armadura' in texto_up,
+       f'build de tank sem armadura: o player fica sabendo que o upgrade não entrou ({texto_up})')
+checar(add_up and any('upgrade' in a for a in add_up[0][8]), f'e a staff vê o aviso no pedido ({add_up[:1]})')
 
 
 async def menu_upgrade():
@@ -717,19 +800,20 @@ async def laco():
     R.marcar_conferencia = lambda i, est, mins, tent, aviso: gravado.append((est, i, mins))
     async def carrinho(canal, pid): carrinhos.append(pid)
     R.atualizar_carrinho = carrinho
-    membro = types.SimpleNamespace(nick='[NM] Fulano', display_name='Fulano')
+    vinculos_orig = R.database.personagens_vinculados
+    R.database.personagens_vinculados = lambda: {'5': 'Fulano'}
     canal = object()
     cog = R.RegearCog.__new__(R.RegearCog)
-    cog.bot = types.SimpleNamespace(guilds=[types.SimpleNamespace(get_member=lambda i: membro)],
-                                    get_channel=lambda i: canal)
+    cog.bot = types.SimpleNamespace(get_channel=lambda i: canal)
     await R.RegearCog.conferir_mortes.coro(cog)
     (R.itens_para_conferir, R.buscar_mortes, R.mortes_usadas, R.marcar_conferido,
      R.marcar_conferencia, R.atualizar_carrinho) = orig
+    R.database.personagens_vinculados = vinculos_orig
     return gravado, carrinhos, buscas
 
 
 gravado, carrinhos, buscas = asyncio.run(laco())
-checar(buscas == ['fulano'], f'busca o personagem pelo apelido, uma vez por player ({buscas})')
+checar(buscas == ['Fulano'], f'busca o personagem do registro, uma vez por player ({buscas})')
 checar(gravado[0][:3] == ('ok', 1, 10) and 'morto por Fulano' in gravado[0][3],
        f'1ª build conferida com a morte certa ({gravado[0]})')
 checar(gravado[1] == ('aguardando', 2, R.RETENTAR_NAO_ACHOU),

@@ -18,10 +18,10 @@ import datetime
 import config
 import database
 from energia_membros import membros_guardados, so_membros
-from discord_utils import SEM_MENCOES
+from discord_utils import SEM_MENCOES, sem_derrubar
 
 def _palavras(nome):
-    """'[Vice. Lider] ⚔️LKMAJOR' -> {'lkmajor'}: sem tags [..] e sem emoji."""
+    """'[Vice. Lider] ⚔️TROVOADA' -> {'trovoada'}: sem tags [..] e sem emoji."""
     return set(re.findall(r'\w+', re.sub(r'\[[^\]]*\]', ' ', (nome or '').lower())))
 
 
@@ -222,7 +222,7 @@ class EnergyNotifications(commands.Cog):
         if key in self._alerted_errors:
             return
         self._alerted_errors.add(key)
-        try:
+        with sem_derrubar('energia: aviso no canal de logs'):
             guild = self._get_guild()
             if not guild:
                 return
@@ -236,16 +236,14 @@ class EnergyNotifications(commands.Cog):
                     f'Verifique se as tabelas do site (energy_records/site_config/pending_logs) existem.',
                     allowed_mentions=SEM_MENCOES
                 )
-        except Exception:
-            pass
 
     def _find_member(self, guild, player_name):
         """Membro do Discord pelo nome Albion — PALAVRA INTEIRA do nick.
 
         Antes casava por trecho (`nome in nick`): o devedor "Rafa", já fora do
         servidor, casava com "[NM] Rafael", e a cobrança de energia ia pra outra
-        pessoa. Os nicks vêm decorados ("[Vice. Lider] ⚔️LKMAJOR",
-        "[NM] BangziN  🐒") — por isso compara palavra a palavra, sem as tags
+        pessoa. Os nicks vêm decorados ("[Vice. Lider] ⚔️TROVOADA",
+        "[NM] Tmpasta  🐒") — por isso compara palavra a palavra, sem as tags
         entre colchetes e sem emoji. Com mais de um candidato (conta principal e
         alternativa), prefere quem tem nick no servidor.
         """
@@ -264,6 +262,10 @@ class EnergyNotifications(commands.Cog):
         Erro de banco SOBE. Antes devolvia [] — igual a "ninguém devendo" — e a
         notificação pendente, que já tinha sido apagada da fila, sumia sem
         aviso nenhum.
+
+        "Beltrano" e "beltrano" são a mesma pessoa (BUG-D3): junta por
+        LOWER(player) e mostra a grafia mais frequente, que é a do jogo. É a
+        mesma conta do site (db.py, _ENERGIA_NOME).
         """
         with _db() as conn:
             c = conn.cursor()
@@ -271,18 +273,18 @@ class EnergyNotifications(commands.Cog):
             if exclude_lower:
                 placeholders = ','.join(['%s'] * len(exclude_lower))
                 c.execute(f'''
-                    SELECT player, SUM(amount) as balance
+                    SELECT mode() WITHIN GROUP (ORDER BY player), SUM(amount) as balance
                     FROM energy_records
                     WHERE LOWER(player) NOT IN ({placeholders})
-                    GROUP BY player
+                    GROUP BY LOWER(player)
                     HAVING SUM(amount) < 0
                     ORDER BY SUM(amount) ASC
                 ''', exclude_lower)
             else:
                 c.execute('''
-                    SELECT player, SUM(amount) as balance
+                    SELECT mode() WITHIN GROUP (ORDER BY player), SUM(amount) as balance
                     FROM energy_records
-                    GROUP BY player
+                    GROUP BY LOWER(player)
                     HAVING SUM(amount) < 0
                     ORDER BY SUM(amount) ASC
                 ''')
@@ -468,7 +470,7 @@ class EnergyNotifications(commands.Cog):
             print(f'[broadcast] Concluído: {sent} enviadas, {failed} falharam')
 
             # Posta resultado no canal de logs
-            try:
+            with sem_derrubar('broadcast: resumo no canal de logs'):
                 ch = await database.run_db(_canal_de_logs)
                 if ch:
                     channel = guild.get_channel(int(ch))
@@ -477,8 +479,6 @@ class EnergyNotifications(commands.Cog):
                             f'**Broadcast enviado** ({publico})\nMensagem: {msg[:200]}\n'
                             f'Enviadas: {sent} | Falharam: {failed}',
                             allowed_mentions=SEM_MENCOES)
-            except Exception:
-                pass
 
         except Exception as e:
             print(f'[broadcast] Erro check_broadcast: {e}', file=sys.stderr)

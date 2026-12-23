@@ -15,10 +15,36 @@ O `log_channel` também estava copiado igual em bank.py, events.py e members.py 
 o que significava que a correção precisaria ser feita em três lugares.
 """
 
+import contextlib
 import cores
 import discord
 import database
 import sys
+
+# DM que não chega porque a pessoa fechou as mensagens ou saiu: escolha dela, não defeito.
+DM_FECHADA = (discord.Forbidden, discord.NotFound)
+
+
+@contextlib.contextmanager
+def sem_derrubar(onde, *esperados):
+    """O que falhar aqui dentro não derruba quem chamou, mas aparece no log com o `onde`.
+
+    `esperados`: erros de rotina (DM fechada, mensagem já apagada), que não merecem linha."""
+    try:
+        yield
+    except esperados:
+        pass
+    except Exception as e:
+        print(f'[{onde}] {e!r}', file=sys.stderr)
+
+
+async def mover_de_call(membro, canal, onde):
+    """Move a pessoa de call. Quem não está em nenhuma o Discord recusa (40032): é rotina, passa quieto."""
+    try:
+        await membro.move_to(canal)
+    except Exception as e:
+        if getattr(e, 'code', None) != 40032:
+            print(f'[{onde}] {e!r}', file=sys.stderr)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -227,6 +253,12 @@ async def log_channel(guild, message: str):
             await ch.send(message, allowed_mentions=SEM_MENCOES)
     except Exception as e:
         print(f'[log_channel] falha ao postar log: {e}', file=sys.stderr)
+
+
+# A consulta falhou. "Nenhum saldo registrado" ou "alerta não encontrado" com o banco
+# fora do ar manda a pessoa procurar um problema que não existe (UX-9).
+BANCO_FORA = ('❌ Não consegui consultar o banco agora. Tente de novo em alguns minutos; '
+              'se continuar, avise quem cuida do bot.')
 
 
 async def so_para_quem_pediu(interaction, texto: str):

@@ -12,9 +12,10 @@ from discord import app_commands
 from discord.ext import commands
 
 import database
-from permissions import is_financial, is_member
-from discord_utils import (log_channel, add_lista, cortar, enviar_embed,
-                           so_para_quem_pediu, LIM_DESCRICAO)
+from permissions import is_financial, is_member, SO_LIDERANCA, SO_STAFF
+from discord_utils import (log_channel, add_lista, cortar, enviar_embed, sem_derrubar,
+                           so_para_quem_pediu, BANCO_FORA, DM_FECHADA, LIM_DESCRICAO)
+from view_utils import JA_RESOLVIDO, LoggedView
 
 
 def fmt(v: float) -> str:
@@ -43,12 +44,22 @@ def hora_brt(valor) -> str:
 
 
 def fmt_saldo(discord_id) -> str:
-    """Saldo formatado pra exibicao, ou 'indisponivel' se o banco falhar.
+    """Saldo formatado pra exibicao, ou 'indisponível' se o banco falhar.
 
     Nunca mostra 0 por causa de erro — isso ja escondeu falha de banco fazendo
     parecer saldo zerado de verdade (ver database.get_player_balance)."""
     ok, valor = database.get_player_balance_display(discord_id)
-    return fmt(valor) if ok else 'indisponivel'
+    return fmt(valor) if ok else 'indisponível'
+
+
+# Trava de zero digitado a mais, não regra da guild: mudar aqui se um dia precisar.
+TETO_PRATA = 1_000_000_000
+
+VALOR_INVALIDO = ('❌ Não entendi esse valor. Escreva o número inteiro: `1.200.000`, `1200000` ou '
+                  '`1,200,000`. `10m` e `500k` também valem. O máximo por vez é 1 bilhão.')
+
+_INTEIRO_RE = re.compile(r'\d+|[1-9]\d{0,2}(?:(?:\.\d{3})+|(?:,\d{3})+|(?: \d{3})+)')
+_CURTO_RE = re.compile(r'(\d+)(?:[.,](\d{1,2}))? ?([km])')      # 10m, 500k, 1,5m
 
 
 def parse_prata(texto) -> int | None:
@@ -58,46 +69,32 @@ def parse_prata(texto) -> int | None:
     digitar **1.200.000** (como se escreve prata em português) era recusado ou lido
     errado. Agora o campo é texto e a interpretação é feita aqui, aceitando:
 
-        1.200.000   1200000   1,200,000   1.200.000,75   1,200,000.75   1200,50
+        1.200.000   1200000   1,200,000   1 200 000   10m   500k   1,5m
 
-    Regra pra desfazer a ambiguidade do separador:
-      - os dois presentes -> o ÚLTIMO é o decimal (o outro é milhar);
-      - só um, repetido   -> é separador de milhar;
-      - só um, uma vez    -> milhar se sobrarem 3 dígitos depois ("1.200" = 1200),
-                             decimal se sobrarem 1 ou 2 ("1200,50" = 1200,5).
+    O que dá para ler de dois jeitos é recusado, porque prata mexida por engano não
+    volta sozinha (BUG-D7): "12.000.00" virava 1,2 milhão e "1,5" virava 1 prata.
+    Por isso separador só com grupos de 3 casas, e decimal só junto de k ou m.
 
-    Devolve prata INTEIRA (trunca o centavo, que não existe no jogo) ou None se
-    não der pra entender — o chamador avisa em vez de gravar valor errado.
+    Devolve prata INTEIRA (centavo não existe no jogo) ou None se não der pra
+    entender ou passar do TETO_PRATA — o chamador avisa em vez de gravar valor errado.
     """
-    if texto is None:
-        return None
-    s = str(texto).strip().lower()
-    for lixo in ('prata', 'silver', ' ', ' '):
-        s = s.replace(lixo, '')
-    if not s:
-        return None
+    # split() junta também o espaço especial que vem em texto colado (' ').
+    s = ' '.join(str(texto or '').lower().split())
+    s = re.sub(r' ?(prata|silver)$', '', s)
     negativo = s.startswith('-')
-    s = s.lstrip('+-')
-    if not s or any(c not in '0123456789.,' for c in s):
+    s = re.sub(r'^[+-] ?', '', s)
+    if len(s) > 20:             # nem perto de um valor; int() cai com 4300 dígitos
         return None
-
-    tem_ponto, tem_virgula = '.' in s, ',' in s
-    if tem_ponto and tem_virgula:
-        dec = ',' if s.rfind(',') > s.rfind('.') else '.'
-        mil = '.' if dec == ',' else ','
-        s = s.replace(mil, '').replace(dec, '.')
-    elif tem_ponto or tem_virgula:
-        sep = '.' if tem_ponto else ','
-        if s.count(sep) > 1:
-            s = s.replace(sep, '')                 # milhar repetido
-        else:
-            depois = len(s) - s.rfind(sep) - 1
-            s = s.replace(sep, '' if depois == 3 else '.')
-    try:
-        valor = float(s)
-    except ValueError:
+    curto = _CURTO_RE.fullmatch(s)
+    if curto:
+        inteiro, decimal, letra = curto.groups()
+        valor = int(inteiro + (decimal or '').ljust(2, '0') + ('0' if letra == 'k' else '0000'))
+    elif _INTEIRO_RE.fullmatch(s):
+        valor = int(re.sub(r'\D', '', s))
+    else:
         return None
-    valor = int(valor)          # trunca centavo
+    if valor > TETO_PRATA:
+        return None
     return -valor if negativo else valor
 
 
@@ -167,13 +164,11 @@ async def _ler_valor(interaction, texto):
     """
     valor = parse_prata(texto)
     if valor is None:
-        await interaction.response.send_message(
-            '❌ Valor não reconhecido. Escreva como preferir: `1.200.000`, `1200000` ou `1,200,000`.',
-            ephemeral=True)
+        await interaction.response.send_message(VALOR_INVALIDO, ephemeral=True)
         return None
     if valor <= 0:
         await interaction.response.send_message(
-            '❌ O valor precisa ser de pelo menos 1 prata.', ephemeral=True)
+            '❌ O valor precisa ser de pelo menos 1 prata. Confira e tente de novo.', ephemeral=True)
         return None
     return valor
 
@@ -189,6 +184,9 @@ async def _log(guild, message: str):
 # "Erro inesperado", sem saber que as duas primeiras já tinham recebido, e
 # rodava de novo — pagando em dobro (revisão de 29/10, B-03). Agora cada
 # pessoa é tratada sozinha e a resposta diz exatamente quem ficou de fora.
+
+NAO_ACHADOS = '⚠️ Não encontrados no servidor — rode de novo SÓ para estes, com a menção ou o ID'
+
 
 async def _saldo_ou_none(m):
     """Saldo atual pra exibir; None se a leitura falhar (a prata já mudou)."""
@@ -213,6 +211,121 @@ async def _avisar_lote_falhou(interaction, falharam, o_que):
         + ', '.join(m.display_name for m in falharam))
 
 
+# ── Pergunta do /transferir_saldo ──────────────────────────────────────────────
+ERRO_TRANSFERIR = '❌ Erro ao transferir. Nada foi alterado no seu saldo — tente de novo.'
+# Depois do clique, a rede pode cair com a gravação já feita: não dá para dizer que nada saiu.
+ERRO_NO_CLIQUE = '❌ Não consegui confirmar a transferência. Antes de tentar de novo, veja no `/extrato` se a prata saiu.'
+
+
+def _sem_saldo(saldo: str, valor: int) -> str:
+    return (f'❌ Saldo insuficiente. Você tem **{saldo}** e tentou transferir **{fmt(valor)}**. '
+            'Tente um valor menor.')
+
+
+class ConfirmarTransferencia(LoggedView):
+    """A prata só sai no clique (22/12/2026); antes saía no Enter, sem volta.
+
+    A pergunta é privada: só quem usou o comando vê os botões. Quem decide é o
+    banco, na hora do clique, porque o saldo pode ter mudado desde a pergunta. Se
+    o bot reiniciar antes do clique, os botões não respondem e nada é transferido."""
+
+    def __init__(self, comando: discord.Interaction, usuario: discord.Member, valor: int, motivo: str):
+        super().__init__(timeout=120)
+        # A interação do COMANDO, e não a do botão: vale 15 minutos, e é por ela que
+        # o anúncio público sai desde 24/11.
+        self.comando = comando
+        self.usuario, self.valor, self.motivo = usuario, valor, motivo
+        self.resolvido = False
+
+    async def _mostrar(self, texto: str):
+        """Troca a pergunta por este texto, sem botões. Falhar aqui não pode parar o
+        resto: a prata pode já ter saído."""
+        try:
+            await self.comando.edit_original_response(content=texto, view=None)
+        except Exception as e:
+            print(f'[bank] mensagem da transferencia de {self.comando.user.id}: {e!r}', file=sys.stderr)
+
+    async def _primeiro_clique(self, interaction: discord.Interaction, texto: str) -> bool:
+        if self.resolvido:
+            await interaction.response.send_message(JA_RESOLVIDO, ephemeral=True)
+            return False
+        # ANTES de qualquer await: é isto que impede dois cliques juntos de
+        # transferirem duas vezes. Sem stop(): com a view parada, o segundo clique
+        # ficaria sem resposta.
+        self.resolvido = True
+        try:
+            await interaction.response.edit_message(content=texto, view=None)
+        except Exception as e:
+            print(f'[bank] clique da transferencia de {self.comando.user.id}: {e!r}', file=sys.stderr)
+            await self._mostrar(texto)
+        return True
+
+    @discord.ui.button(label='✅ Transferir', style=discord.ButtonStyle.success)
+    async def transferir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if await self._primeiro_clique(interaction, '⏳ Transferindo…'):
+            await self._transferir()
+
+    @discord.ui.button(label='❌ Cancelar', style=discord.ButtonStyle.secondary)
+    async def cancelar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._primeiro_clique(interaction, 'Transferência cancelada: nada foi transferido.')
+
+    async def on_timeout(self):
+        if not self.resolvido:
+            self.resolvido = True
+            await self._mostrar('⌛ Passaram 2 minutos sem confirmação: nada foi transferido. '
+                                'Se ainda quiser transferir, use o comando de novo.')
+
+    async def _transferir(self):
+        remetente, usuario = self.comando.user, self.usuario
+        valor, motivo = self.valor, self.motivo
+        try:
+            ok, novo = await database.run_db(
+                database.transfer_balance,
+                str(remetente.id), remetente.display_name,
+                str(usuario.id), usuario.display_name,
+                valor, motivo
+            )
+        except Exception as e:
+            print(f'[bank] erro na transferencia {remetente.id} -> {usuario.id}: {e}', file=sys.stderr)
+            await self._mostrar(ERRO_NO_CLIQUE)
+            return
+
+        if not ok:
+            saldo = await database.run_db(fmt_saldo, str(remetente.id))
+            await self._mostrar(_sem_saldo(saldo, valor))
+            return
+
+        # O saldo de quem transferiu fica só pra ele; o canal vê a transferência.
+        await self._mostrar(f'✅ Transferiu **{fmt(valor)}** para {usuario.mention}. '
+                            f'Seu saldo agora: **{fmt(novo)}**.')
+        embed = discord.Embed(title='🔄 Transferência Realizada!', color=cores.OURO)
+        embed.set_author(name=remetente.display_name, icon_url=remetente.display_avatar.url)
+        embed.add_field(name='➡️ Para',          value=usuario.mention, inline=True)
+        embed.add_field(name='💸 Valor',          value=fmt(valor),      inline=True)
+        if motivo:
+            embed.add_field(name='📝 Motivo', value=motivo, inline=False)
+        embed.set_footer(text='XnoMercy Guild')
+        try:
+            await self.comando.followup.send(content=usuario.mention, embed=embed, ephemeral=False)
+        except Exception as e:
+            print(f'[bank] anuncio da transferencia {remetente.id} -> {usuario.id}: {e!r}', file=sys.stderr)
+
+        await _log(self.comando.guild,
+            f'🔄 **{remetente.display_name}** transferiu **{fmt(valor)}** para **{usuario.display_name}**.'
+            + (f' Motivo: {motivo}' if motivo else ''))
+
+        with sem_derrubar('transferir_saldo: DM', *DM_FECHADA):
+            saldo_dest = await database.run_db(fmt_saldo, str(usuario.id))
+            dm = discord.Embed(
+                title='🔄 Você recebeu uma transferência!',
+                description=(f'**{remetente.display_name}** te transferiu **{fmt(valor)}**.\n'
+                             + (f'Motivo: {motivo}\n' if motivo else '')
+                             + f'Seu saldo atual: **{saldo_dest}**'),
+                color=cores.OURO
+            )
+            await usuario.send(embed=dm)
+
+
 class BankCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -229,7 +342,7 @@ class BankCog(commands.Cog):
         # ensure_player NAO entra aqui: ele faz ON CONFLICT DO UPDATE SET
         # username=..., entao um comando de LEITURA sobrescrevia o nome no
         # banco com o display_name do Discord, prefixo de cargo incluso.
-        # Dai vieram os "[NM] DrumnKiller" e "AMG KRDemons" da auditoria.
+        # Dai vieram os "[NM] Fulano" e "AMG Beltrano" da auditoria.
         try:
             balance = await database.run_db(database.get_player_balance, str(user.id))
         except Exception as e:
@@ -240,9 +353,9 @@ class BankCog(commands.Cog):
             return
         rank    = await database.run_db(database.get_player_rank, str(user.id))
 
-        embed = discord.Embed(title='💰 Saldo do Membro', color=cores.OURO)
+        embed = discord.Embed(title='💰 Saldo do Player', color=cores.OURO)
         embed.set_author(name=user.display_name, icon_url=user.display_avatar.url)
-        embed.add_field(name='Membro',      value=user.mention,                  inline=True)
+        embed.add_field(name='Player',      value=user.mention,                  inline=True)
         embed.add_field(name='Saldo Atual', value=fmt(balance),                  inline=True)
         embed.add_field(name='Ranking',     value=f'#{rank}' if rank else 'N/A', inline=True)
         embed.set_thumbnail(url=user.display_avatar.url)
@@ -257,7 +370,7 @@ class BankCog(commands.Cog):
         # ensure_player NAO entra aqui: ele faz ON CONFLICT DO UPDATE SET
         # username=..., entao um comando de LEITURA sobrescrevia o nome no
         # banco com o display_name do Discord, prefixo de cargo incluso.
-        # Dai vieram os "[NM] DrumnKiller" e "AMG KRDemons" da auditoria.
+        # Dai vieram os "[NM] Fulano" e "AMG Beltrano" da auditoria.
         txs = await database.run_db(database.get_player_transactions, str(user.id), 15)
 
         embed = discord.Embed(title='📜 Extrato de Saldo', color=cores.OURO)
@@ -277,7 +390,7 @@ class BankCog(commands.Cog):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     # ── /transferir_saldo ──────────────────────────────────────────────────────
-    @app_commands.command(name='transferir_saldo', description='Transfere prata do SEU saldo para outro membro.')
+    @app_commands.command(name='transferir_saldo', description='Transfere prata do SEU saldo para outro player.')
     @app_commands.describe(
         usuario='Quem vai receber a prata',
         valor  ='Quanto transferir — ex: 1.200.000 ou 1200000',
@@ -289,13 +402,17 @@ class BankCog(commands.Cog):
 
         # Qualquer membro pode transferir o PRÓPRIO saldo — não é ação de gestão.
         if not is_member(remetente):
-            await interaction.response.send_message('❌ Apenas membros da guild.', ephemeral=True)
+            await interaction.response.send_message(
+                '❌ Só membros da guild podem transferir prata. Se você é membro, peça para a staff '
+                'conferir seu cargo.', ephemeral=True)
             return
         if usuario.id == remetente.id:
-            await interaction.response.send_message('❌ Você não pode transferir para si mesmo.', ephemeral=True)
+            await interaction.response.send_message(
+                '❌ Você não pode transferir para si mesmo. Escolha outra pessoa.', ephemeral=True)
             return
         if usuario.bot:
-            await interaction.response.send_message('❌ Não dá pra transferir para um bot.', ephemeral=True)
+            await interaction.response.send_message(
+                '❌ Não dá pra transferir para um bot. Escolha um player.', ephemeral=True)
             return
         valor = await _ler_valor(interaction, valor)
         if valor is None:
@@ -310,68 +427,32 @@ class BankCog(commands.Cog):
         # usou o comando; o anúncio da transferência vai num followup público.
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            ok, novo = await database.run_db(
-                database.transfer_balance,
-                str(remetente.id), remetente.display_name,
-                str(usuario.id), usuario.display_name,
-                valor, motivo
-            )
+            saldo = await database.run_db(database.get_player_balance, str(remetente.id))
         except Exception as e:
-            print(f'[bank] erro na transferencia {remetente.id} -> {usuario.id}: {e}', file=sys.stderr)
-            await interaction.followup.send(
-                '❌ Erro ao transferir. Nada foi alterado no seu saldo — tente de novo.', ephemeral=True)
+            print(f'[bank] saldo de {remetente.id} antes da transferencia: {e!r}', file=sys.stderr)
+            await interaction.followup.send(ERRO_TRANSFERIR, ephemeral=True)
+            return
+        if saldo < valor:
+            await interaction.followup.send(_sem_saldo(fmt(saldo), valor), ephemeral=True)
             return
 
-        if not ok:
-            saldo = await database.run_db(fmt_saldo, str(remetente.id))
-            await interaction.followup.send(
-                f'❌ Saldo insuficiente. Você tem **{saldo}** e tentou transferir **{fmt(valor)}**.',
-                ephemeral=True)
-            return
-
-        # O saldo de quem transferiu fica só pra ele; o canal vê a transferência.
+        # A prata só sai no clique: ver ConfirmarTransferencia.
         await interaction.followup.send(
-            f'✅ Transferiu **{fmt(valor)}** para {usuario.mention}. Seu saldo agora: **{fmt(novo)}**.',
-            ephemeral=True)
-        embed = discord.Embed(title='🔄 Transferência Realizada!', color=cores.OURO)
-        embed.set_author(name=remetente.display_name, icon_url=remetente.display_avatar.url)
-        embed.add_field(name='➡️ Para',          value=usuario.mention, inline=True)
-        embed.add_field(name='💸 Valor',          value=fmt(valor),      inline=True)
-        if motivo:
-            embed.add_field(name='📝 Motivo', value=motivo, inline=False)
-        embed.set_footer(text='XnoMercy Guild')
-        try:
-            await interaction.followup.send(content=usuario.mention, embed=embed, ephemeral=False)
-        except Exception as e:
-            print(f'[bank] anuncio da transferencia {remetente.id} -> {usuario.id}: {e!r}', file=sys.stderr)
-
-        await _log(interaction.guild,
-            f'🔄 **{remetente.display_name}** transferiu **{fmt(valor)}** para **{usuario.display_name}**.'
-            + (f' Motivo: {motivo}' if motivo else ''))
-
-        try:
-            saldo_dest = await database.run_db(fmt_saldo, str(usuario.id))
-            dm = discord.Embed(
-                title='🔄 Você recebeu uma transferência!',
-                description=(f'**{remetente.display_name}** te transferiu **{fmt(valor)}**.\n'
-                             + (f'Motivo: {motivo}\n' if motivo else '')
-                             + f'Seu saldo atual: **{saldo_dest}**'),
-                color=cores.OURO
-            )
-            await usuario.send(embed=dm)
-        except Exception:
-            pass
+            f'🔄 Transferir **{fmt(valor)}** para {usuario.mention} (**{usuario.display_name}**)?\n'
+            f'Você fica com **{fmt(saldo - valor)}**. A prata sai na hora e não volta sozinha: '
+            'confira o nome e o valor.',
+            view=ConfirmarTransferencia(interaction, usuario, valor, motivo), ephemeral=True)
 
     # ── /extrato_membro ────────────────────────────────────────────────────────
-    @app_commands.command(name='extrato_membro', description='[LÍDER] Ver o extrato de um membro (funciona pra quem já saiu).')
+    @app_commands.command(name='extrato_membro', description='[LÍDER] Ver o extrato de um player (funciona pra quem já saiu).')
     @app_commands.describe(usuario='Menção, ID, ou o NOME (pra quem já saiu do servidor)')
     async def extrato_membro(self, interaction: discord.Interaction, usuario: str):
         # `str` em vez de `discord.Member`: o seletor do Discord só lista quem está
         # no servidor AGORA, e é justamente de quem SAIU que a auditoria precisa —
         # quanto recebeu antes de sair, conferir print de pagamento, fechar conta.
-        # O Oseias travou nisso procurando o snook222 em 06/09.
+        # O Oseias travou nisso procurando alguém que já tinha saído, em 06/09.
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
@@ -387,13 +468,12 @@ class BankCog(commands.Cog):
             # 2. Senão é nome. Busca no banco, que guarda quem já saiu.
             achados = await database.run_db(database.buscar_jogador_por_nome, usuario)
             if achados is None:
-                await interaction.followup.send(
-                    '❌ Não consegui consultar o banco agora. Tente de novo.', ephemeral=True)
+                await interaction.followup.send(BANCO_FORA, ephemeral=True)
                 return
             if not achados:
                 await interaction.followup.send(
-                    f'❌ Ninguém com `{usuario}` no nome tem registro no banco.\n'
-                    f'Se a pessoa nunca movimentou prata, não há extrato pra mostrar.',
+                    f'❌ Ninguém com `{usuario}` no nome tem registro no banco. Confira o nome ou cole o ID '
+                    f'do Discord.\nSe a pessoa nunca movimentou prata, não há extrato pra mostrar.',
                     ephemeral=True)
                 return
             if len(achados) > 1:
@@ -410,8 +490,8 @@ class BankCog(commands.Cog):
         # ensure_player SAIU daqui de propósito. Ele faz
         # `ON CONFLICT DO UPDATE SET username=...`, então auditar alguém
         # SOBRESCREVIA o nome no banco com o display_name do Discord — prefixo de
-        # cargo e tudo. É de onde vieram os "[NM] DrumnKiller", "AMG KRDemons" e
-        # "[Officer] Leirram27" que apareceram na auditoria de 08/08. Comando de
+        # cargo e tudo. É de onde vieram os "[NM] Fulano", "AMG Beltrano" e
+        # "[Officer] Ciclano" que apareceram na auditoria de 08/08. Comando de
         # leitura não escreve.
         txs = await database.run_db(database.get_player_transactions, did, 25)
 
@@ -438,18 +518,18 @@ class BankCog(commands.Cog):
                            ephemeral=True)
 
     # ── /saldo_membro ──────────────────────────────────────────────────────────
-    @app_commands.command(name='saldo_membro', description='[LÍDER] Ver o saldo de um membro específico.')
-    @app_commands.describe(usuario='Membro que deseja consultar')
+    @app_commands.command(name='saldo_membro', description='[LÍDER] Ver o saldo de um player específico.')
+    @app_commands.describe(usuario='Player que deseja consultar')
     async def saldo_membro(self, interaction: discord.Interaction, usuario: discord.Member):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
         # ensure_player NAO entra aqui: ele faz ON CONFLICT DO UPDATE SET
         # username=..., entao um comando de LEITURA sobrescrevia o nome no
         # banco com o display_name do Discord, prefixo de cargo incluso.
-        # Dai vieram os "[NM] DrumnKiller" e "AMG KRDemons" da auditoria.
+        # Dai vieram os "[NM] Fulano" e "AMG Beltrano" da auditoria.
         try:
             balance = await database.run_db(database.get_player_balance, str(usuario.id))
         except Exception as e:
@@ -460,9 +540,9 @@ class BankCog(commands.Cog):
             return
         rank    = await database.run_db(database.get_player_rank, str(usuario.id))
 
-        embed = discord.Embed(title='💰 Saldo do Membro', color=cores.OURO)
+        embed = discord.Embed(title='💰 Saldo do Player', color=cores.OURO)
         embed.set_author(name=usuario.display_name, icon_url=usuario.display_avatar.url)
-        embed.add_field(name='Membro',      value=usuario.mention,               inline=True)
+        embed.add_field(name='Player',      value=usuario.mention,               inline=True)
         embed.add_field(name='Saldo Atual', value=fmt(balance),                  inline=True)
         embed.add_field(name='Ranking',     value=f'#{rank}' if rank else 'N/A', inline=True)
         embed.set_thumbnail(url=usuario.display_avatar.url)
@@ -475,7 +555,7 @@ class BankCog(commands.Cog):
         from permissions import has_permission
         # Apenas cargo Staff (e acima: Officer, Sub Officer, Vice Líder, Líder)
         if not has_permission(interaction.user, 'support_tickets'):
-            await interaction.response.send_message('❌ Apenas cargo **Staff** ou superior.', ephemeral=True)
+            await interaction.response.send_message(SO_STAFF, ephemeral=True)
             return
 
         # get_all_balances varre a tabela inteira de players. Rodando direto no
@@ -485,7 +565,7 @@ class BankCog(commands.Cog):
         await interaction.response.defer()
         balances = await database.run_db(database.get_all_balances)
         if not balances:
-            await so_para_quem_pediu(interaction, '📭 Nenhum saldo registrado.')
+            await so_para_quem_pediu(interaction, BANCO_FORA if balances is None else '📭 Nenhum saldo registrado.')
             return
 
         medals = ['🥇', '🥈', '🥉']
@@ -494,7 +574,7 @@ class BankCog(commands.Cog):
         for i, row in enumerate(balances):
             prefix = medals[i] if i < 3 else f'`{i+1}.`'
             # A menção <@id> só vira nome se a pessoa ainda estiver no servidor.
-            # Pra quem saiu ela fica "<@1312927288446156824>" cru — foi o que o
+            # Pra quem saiu ela fica "<@900000000000000001>" cru — foi o que o
             # Oseias viu em 06/09 e leu como "nome com número".
             #
             # Já havia um fallback aqui, e ele NÃO bastava, por dois motivos que
@@ -553,7 +633,7 @@ class BankCog(commands.Cog):
     )
     async def adicionar_saldo(self, interaction: discord.Interaction, usuarios: str, valor: str, motivo: str = 'Bônus da liderança'):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
         # Corta ANTES de mexer em prata. O motivo vai pra um campo de embed, e
         # campo de embed estoura em 1024 — a API recusa a mensagem INTEIRA com
@@ -623,7 +703,7 @@ class BankCog(commands.Cog):
         # estes campos ficaram de fora daquela passada.
         embed.add_field(name='📝 Motivo', value=motivo, inline=False)
         if invalid:
-            add_lista(embed, '⚠️ Não encontrados no servidor', invalid)
+            add_lista(embed, NAO_ACHADOS, invalid)
         _listar_falhas(embed, falharam)
         embed.set_footer(text=f'Por {interaction.user.display_name}')
         await enviar_embed(interaction.followup, embed, rotulo='adicionar_saldo')
@@ -632,15 +712,13 @@ class BankCog(commands.Cog):
         await _log(interaction.guild,
             f'➕ **{interaction.user.display_name}** adicionou **{fmt(valor)}** para **{nomes}**. Motivo: {motivo}')
         for m, novo in results:
-            try:
+            with sem_derrubar('adicionar_saldo: DM', *DM_FECHADA):
                 dm = discord.Embed(
                     title='💰 Você recebeu prata!',
                     description=f'**{fmt(valor)}** adicionados ao seu saldo!\nMotivo: {motivo}\nSaldo atual: **{fmt(novo)}**',
                     color=cores.OURO
                 )
                 await m.send(embed=dm)
-            except Exception:
-                pass
 
     # ── /pagar_saldo ────────────────────────────────────────────────────────────
     @app_commands.command(name='pagar_saldo', description='[LÍDER] Paga (remove do saldo) a prata devida a um ou mais players.')
@@ -651,7 +729,7 @@ class BankCog(commands.Cog):
     )
     async def pagar_saldo(self, interaction: discord.Interaction, usuarios: str, valor: str, motivo: str = 'Pagamento manual'):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
         # Mesmo motivo do /adicionar_saldo: corta antes de mexer em prata, senão
         # um motivo longo faz o embed ser recusado DEPOIS do débito.
@@ -691,7 +769,8 @@ class BankCog(commands.Cog):
             if novo is None:
                 try:
                     saldo = await database.run_db(fmt_saldo, str(m.id))
-                except Exception:
+                except Exception as e:
+                    print(f'[pagar_saldo] saldo de {m.id}: {e!r}', file=sys.stderr)
                     saldo = '?'
                 insufficient.append(f'{m.display_name} (tem só {saldo})')
                 continue
@@ -702,7 +781,8 @@ class BankCog(commands.Cog):
             return
         if not results:
             await so_para_quem_pediu(
-                interaction, '❌ Saldo insuficiente pra todo mundo listado:\n' + '\n'.join(insufficient))
+                interaction, '❌ Saldo insuficiente pra todo mundo listado. Ninguém foi pago; confira o '
+                             'valor e tente de novo:\n' + '\n'.join(insufficient))
             return
 
         if len(results) == 1:
@@ -725,7 +805,7 @@ class BankCog(commands.Cog):
         # estes campos ficaram de fora daquela passada.
         embed.add_field(name='📝 Motivo', value=motivo, inline=False)
         if invalid:
-            add_lista(embed, '⚠️ Não encontrados no servidor', invalid)
+            add_lista(embed, NAO_ACHADOS, invalid)
         if insufficient:
             # O mais provavel dos tres: numa CTA de 30 pessoas cada linha e'
             # "Fulano (tem so 12.500)" — uns 25 nomes ja estouram o campo.
@@ -738,22 +818,20 @@ class BankCog(commands.Cog):
         await _log(interaction.guild,
             f'✅ **{interaction.user.display_name}** pagou **{fmt(valor)}** para **{nomes}**. Motivo: {motivo}')
         for m, novo in results:
-            try:
+            with sem_derrubar('pagar_saldo: DM', *DM_FECHADA):
                 dm = discord.Embed(
                     title='✅ Você foi pago!',
                     description=f'**{fmt(valor)}** pagos e removidos do seu saldo.\nMotivo: {motivo}\nSaldo atual: **{fmt(novo)}**',
                     color=cores.VERDE
                 )
                 await m.send(embed=dm)
-            except Exception:
-                pass
 
     # ── /zerar_saldo ───────────────────────────────────────────────────────────
     @app_commands.command(name='zerar_saldo', description='[LÍDER] Zera o saldo de um ou mais players após pagamento.')
     @app_commands.describe(usuarios='Um ou mais players — @mencione todos ou cole os IDs separados por espaço/vírgula')
     async def zerar_saldo(self, interaction: discord.Interaction, usuarios: str):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         members, invalid = await database.run_db(_resolve_members, interaction.guild, usuarios)
@@ -808,7 +886,7 @@ class BankCog(commands.Cog):
         # E' o mesmo defeito do `motivo` longo, ja corrigido cortando na entrada;
         # estes campos ficaram de fora daquela passada.
         if invalid:
-            add_lista(embed, '⚠️ Não encontrados no servidor', invalid)
+            add_lista(embed, NAO_ACHADOS, invalid)
         _listar_falhas(embed, falharam)
         embed.set_footer(text=f'Por {interaction.user.display_name}')
         await enviar_embed(interaction.followup, embed, rotulo='zerar_saldo')
@@ -817,22 +895,20 @@ class BankCog(commands.Cog):
         await _log(interaction.guild,
             f'💸 **{interaction.user.display_name}** zerou o saldo de **{nomes}**')
         for m, old in results:
-            try:
+            with sem_derrubar('zerar_saldo: DM', *DM_FECHADA):
                 dm = discord.Embed(
                     title='💰 Seu saldo foi zerado!',
                     description=f'**{fmt(old)}** registrados como pagos.\nSaldo atual: **0 prata**.',
                     color=cores.OURO
                 )
                 await m.send(embed=dm)
-            except Exception:
-                pass
 
     # ── /configurar_taxa ───────────────────────────────────────────────────────
     @app_commands.command(name='configurar_taxa', description='[LÍDER] Configura as taxas de loot.')
     @app_commands.describe(guild_tax='Taxa da guild %', vendor_tax='Taxa do vendedor %')
     async def configurar_taxa(self, interaction: discord.Interaction, guild_tax: float = None, vendor_tax: float = None):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         # Esta checagem vem ANTES do defer: não depende do banco, e assim o aviso
@@ -843,7 +919,8 @@ class BankCog(commands.Cog):
 
         # Mesmo limite da tela /gestao/taxas: a taxa é uma só, gravada no mesmo lugar.
         if any(t is not None and not 0 <= t <= 100 for t in (guild_tax, vendor_tax)):
-            await interaction.response.send_message('❌ A taxa precisa estar entre 0 e 100.', ephemeral=True)
+            await interaction.response.send_message(
+                '❌ A taxa precisa estar entre 0 e 100. Confira o número e tente de novo.', ephemeral=True)
             return
 
         # defer PÚBLICO de propósito — a confirmação lá embaixo é pública, e o
@@ -874,7 +951,7 @@ class BankCog(commands.Cog):
     @app_commands.command(name='ver_taxas', description='[LÍDER] Ver as taxas configuradas.')
     async def ver_taxas(self, interaction: discord.Interaction):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
@@ -905,35 +982,33 @@ class BankCog(commands.Cog):
         """
         from permissions import has_permission
         if not has_permission(interaction.user, 'support_tickets'):
-            await interaction.response.send_message('❌ Apenas cargo **Staff** ou superior.',
-                                                    ephemeral=True)
+            await interaction.response.send_message(SO_STAFF, ephemeral=True)
             return
         if not 0 <= dias_atras <= 30:
             await interaction.response.send_message(
-                '❌ Use de 0 (hoje) a 30 dias atras.', ephemeral=True)
+                '❌ Use de 0 (hoje) a 30 dias atrás.', ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=not publico)
         splits, mov = await database.run_db(database.get_extrato_do_dia, dias_atras)
 
-        quando = {0: 'Hoje', 1: 'Ontem'}.get(dias_atras, f'{dias_atras} dias atras')
+        quando = {0: 'Hoje', 1: 'Ontem'}.get(dias_atras, f'{dias_atras} dias atrás')
         embed = discord.Embed(title=f'📊 Extrato — {quando}', color=cores.OURO)
 
         if not splits:
             embed.description = '_Nenhum evento depositado nesse dia._'
         else:
-            linhas, loot_tot, rep_tot, pago_tot = [], 0, 0, 0
+            linhas, loot_tot, rep_tot = [], 0, 0
             for s in splits:
-                pago = s['por_player'] * s['players']
                 # Só o aprovado entra no fechamento: somar recusado/pendente
-                # dobrava o "loot bruto" e o "pago aos players" do dia (B-12).
+                # dobrava o "loot bruto" do dia (B-12).
                 if s['status'] == 'approved':
                     loot_tot += s['loot']
                     rep_tot += s['reparo']
-                    pago_tot += pago
                 # split que não foi aprovado aparece marcado — senão some no meio
                 # dos outros e a soma do dia não bate com o que foi pago
-                marca = '' if s['status'] == 'approved' else f' ⚠️ {s["status"]}'
+                situacao = {'pending': 'esperando aprovação', 'rejected': 'recusado'}.get(s['status'], s['status'])
+                marca = '' if s['status'] == 'approved' else f' ⚠️ {situacao}'
                 hora = s['quando'].strftime('%H:%M') if s['quando'] else '--:--'
                 linhas.append(
                     f'**{hora}** · {cortar(s["titulo"], 40)}{marca}\n'
@@ -943,6 +1018,9 @@ class BankCog(commands.Cog):
 
             add_lista(embed, f'🎯 Eventos ({len(splits)})', linhas, orcamento=3000)
 
+            # O que caiu na conta de verdade: a soma dos lançamentos de loot do dia. O
+            # "valor por pessoa" é só uma média arredondada (BUG-D9).
+            pago_tot = sum(m['total'] for m in mov if m['tipo'] == 'loot')
             guild = loot_tot - rep_tot - pago_tot
             embed.add_field(
                 name='💰 Fechamento',
@@ -960,7 +1038,7 @@ class BankCog(commands.Cog):
                     f'{m["pessoas"]:2} pessoa(s) · **{fmt(m["total"])}**' for m in mov),
                 inline=False)
 
-        embed.set_footer(text='Horário de Brasília · XnoMercy Guild')
+        embed.set_footer(text='Pelo dia da aprovação, horário de Brasília · XnoMercy Guild')
         await interaction.followup.send(embed=embed, ephemeral=not publico)
 
     # ── /mover_todos ───────────────────────────────────────────────────────────
@@ -973,12 +1051,23 @@ class BankCog(commands.Cog):
         from permissions import has_permission
         # Apenas cargo Staff (e acima: Officer, Sub Officer, Vice Líder, Líder)
         if not has_permission(interaction.user, 'support_tickets'):
-            await interaction.response.send_message('❌ Apenas cargo **Staff** ou superior.', ephemeral=True)
+            await interaction.response.send_message(SO_STAFF, ephemeral=True)
+            return
+        # O bot só move quem a pessoa poderia mover com a mão: sem isto, quem não entra
+        # numa call privada tirava todo mundo de lá pelo bot. Canal que ela não vê já
+        # volta com move_members=False.
+        sem = [f'**{c.name}**' for c in (origem, destino)
+               if not c.permissions_for(interaction.user).move_members]
+        if sem:
+            await interaction.response.send_message(
+                f'❌ Você não tem a permissão **Mover membros** em {" nem em ".join(sem)}. '
+                'Peça para alguém que tenha usar o comando.', ephemeral=True)
             return
 
         members = list(origem.members)
         if not members:
-            await interaction.response.send_message(f'❌ Nenhum player em **{origem.name}**.', ephemeral=True)
+            await interaction.response.send_message(
+                f'❌ Nenhum player em **{origem.name}**. Escolha a call onde eles estão.', ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
@@ -1002,36 +1091,32 @@ class BankCog(commands.Cog):
                 try:
                     await member.move_to(destino)
                     return True
-                except discord.HTTPException as e:
+                except Exception as e:
                     # Motivo mais comum: a pessoa saiu da call no meio. Não é
                     # erro do comando, mas quem mandou precisa saber quem ficou.
-                    falhas.append((member.display_name, str(e)[:60]))
-                    return False
-                except Exception as e:
-                    falhas.append((member.display_name, repr(e)[:60]))
+                    print(f'[mover_todos] {member.display_name}: {e!r}', file=sys.stderr)
+                    falhas.append(member.display_name)
                     return False
 
         resultados = await asyncio.gather(*(mover(m) for m in members))
         moved = sum(resultados)
         failed = len(falhas)
-        if falhas:
-            print(f'[mover_todos] {failed} falha(s): ' +
-                  '; '.join(f'{n} ({m})' for n, m in falhas[:10]))
 
         msg = f'✅ **{moved} player(s)** movidos de **{origem.name}** → **{destino.name}**!'
         if failed:
             # Nome de quem ficou pra trás, não só a contagem: com o número
             # sozinho ainda sobra conferir a call na mão pra saber quem falta.
-            nomes = ', '.join(n for n, _ in falhas[:15])
+            nomes = ', '.join(falhas[:15])
             if failed > 15:
                 nomes += f' e mais {failed - 15}'
             msg += (f'\n⚠️ **{failed}** não foram movidos: {nomes}\n'
-                    '_Normalmente é quem saiu da call no meio._')
+                    '_Normalmente é quem saiu da call no meio. Se ainda faltar alguém, rode o comando de novo._')
 
         # Edita o aviso em vez de mandar outra mensagem, pra não duplicar.
         try:
             await aviso.edit(content=msg)
-        except Exception:
+        except Exception as e:
+            print(f'[mover_todos] não editei o aviso, mando outro: {e!r}', file=sys.stderr)
             await interaction.followup.send(msg, ephemeral=True)
         await _log(interaction.guild,
             f'🔀 **{interaction.user.display_name}** moveu **{moved} player(s)** de **{origem.name}** → **{destino.name}**')

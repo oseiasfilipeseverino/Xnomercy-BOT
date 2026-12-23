@@ -14,7 +14,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import database
-from discord_utils import so_para_quem_pediu
+from discord_utils import BANCO_FORA, so_para_quem_pediu
 
 CITY_LABELS = {
     'Caerleon': 'Caerleon', 'Martlock': 'Martlock', 'Thetford': 'Thetford',
@@ -35,27 +35,35 @@ def _search_items(query, limit=20):
 
     Multi-palavra em AND ("espada larga" acha "Espada Larga" em qualquer ordem)
     + unaccent (busca sem acento acha nome acentuado) + ranking de relevância
-    (exato > começa com > contém; depois tier DESC e base antes de @1..@4) —
-    mesmo ranking do items_catalog_search do site."""
+    (código do item > nome exato > começa com > contém; depois tier DESC e base
+    antes de @1..@4) — fora o código, o mesmo ranking do items_catalog_search do site.
+
+    None se o banco falhar: "nenhum item" é outra coisa."""
     words = [w.strip() for w in query.split() if len(w.strip()) >= 2]
     if not words:
         return []
+
+    def literal(texto):
+        """% e _ valem como letra no LIKE. Antes eram apagados, e o código que o Discord
+        manda quando a pessoa escolhe uma sugestão (T4_BAG) virava T4BAG: nunca achava."""
+        return texto.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     conn = database.get_connection()
     try:
         c = conn.cursor()
         conditions, params = [], []
         for w in words:
-            pat = '%' + w.replace('%', '').replace('_', '') + '%'
+            pat = '%' + literal(w) + '%'
             conditions.append('(unaccent(name_pt) ILIKE unaccent(%s) OR unique_name ILIKE %s)')
             params.extend([pat, pat])
-        q_clean = query.strip().replace('%', '').replace('_', '')
-        params.extend([q_clean, q_clean + '%', limit])
+        texto = query.strip()
+        params.extend([texto, texto, literal(texto) + '%', limit])
         c.execute('''SELECT unique_name, name_pt, tier FROM items_catalog
                      WHERE ''' + ' AND '.join(conditions) + '''
                      ORDER BY
-                       CASE WHEN unaccent(lower(name_pt)) = unaccent(lower(%s)) THEN 0
-                            WHEN unaccent(lower(name_pt)) LIKE unaccent(lower(%s)) THEN 1
-                            ELSE 2 END,
+                       CASE WHEN lower(unique_name) = lower(%s) THEN 0
+                            WHEN unaccent(lower(name_pt)) = unaccent(lower(%s)) THEN 1
+                            WHEN unaccent(lower(name_pt)) LIKE unaccent(lower(%s)) THEN 2
+                            ELSE 3 END,
                        tier DESC,
                        CASE WHEN unique_name LIKE '%@%'
                        THEN CAST(SPLIT_PART(unique_name, '@', 2) AS INTEGER)
@@ -63,13 +71,14 @@ def _search_items(query, limit=20):
                        LENGTH(name_pt), name_pt LIMIT %s''', params)
         return c.fetchall()
     except Exception as e:
-        print(f'[market] busca: {e}', file=sys.stderr)
-        return []
+        print(f'[market] busca: {e!r}', file=sys.stderr)
+        return None
     finally:
         database.release(conn)
 
 
 def _get_prices(unique_name, max_age_minutes=35):
+    """Preços do item no cache; None se o banco falhar."""
     conn = database.get_connection()
     try:
         c = conn.cursor()
@@ -82,8 +91,8 @@ def _get_prices(unique_name, max_age_minutes=35):
                      ORDER BY p.quality''', (unique_name, int(max_age_minutes)))
         return c.fetchall()
     except Exception as e:
-        print(f'[market] preços: {e}', file=sys.stderr)
-        return []
+        print(f'[market] preços: {e!r}', file=sys.stderr)
+        return None
     finally:
         database.release(conn)
 
@@ -98,6 +107,8 @@ QUALITY_CHOICES = [app_commands.Choice(name=lbl, value=q) for q, lbl in QUAL_LAB
 # manda uma DM — passar do rate limit global de DM do Discord degrada o bot INTEIRO
 # (comandos de todo mundo), não só de quem criou os alertas.
 MAX_ALERTS_PER_USER = 25
+
+NENHUM_ITEM = '❌ Nenhum item encontrado pra "{}". Confira o nome ou escolha uma sugestão da lista.'
 
 
 def _create_alert(discord_id, item_id, quality, city, direction, target_price):
@@ -127,6 +138,7 @@ def _create_alert(discord_id, item_id, quality, city, direction, target_price):
 
 
 def _get_user_alerts(discord_id):
+    """Alertas ativos da pessoa; None se o banco falhar."""
     conn = database.get_connection()
     try:
         c = conn.cursor()
@@ -135,13 +147,14 @@ def _get_user_alerts(discord_id):
                      WHERE a.discord_id=%s AND a.active=TRUE ORDER BY a.id''', (discord_id,))
         return c.fetchall()
     except Exception as e:
-        print(f'[market] listar alertas: {e}', file=sys.stderr)
-        return []
+        print(f'[market] listar alertas: {e!r}', file=sys.stderr)
+        return None
     finally:
         database.release(conn)
 
 
 def _remove_alert(discord_id, alert_id):
+    """True se removeu, False se não é da pessoa ou não existe, None se o banco falhar."""
     conn = database.get_connection()
     try:
         c = conn.cursor()
@@ -150,8 +163,8 @@ def _remove_alert(discord_id, alert_id):
         conn.commit()
         return removed
     except Exception as e:
-        print(f'[market] remover alerta: {e}', file=sys.stderr)
-        return False
+        print(f'[market] remover alerta: {e!r}', file=sys.stderr)
+        return None
     finally:
         database.release(conn)
 
@@ -168,7 +181,7 @@ class MarketCog(commands.Cog):
         rows = await database.run_db(_search_items, current, limit=20)
         seen = set()
         choices = []
-        for uid, name_pt, tier in rows:
+        for uid, name_pt, tier in rows or []:
             label = f'{name_pt} (T{tier})' if tier else name_pt
             if label in seen:
                 continue
@@ -197,7 +210,7 @@ class MarketCog(commands.Cog):
         rows = await database.run_db(_search_items, item, limit=1)
         if not rows:
             # O preço achado é público; o "não achei", só para quem pediu (UX-1).
-            await so_para_quem_pediu(interaction, f'❌ Nenhum item encontrado pra "{item}".')
+            await so_para_quem_pediu(interaction, BANCO_FORA if rows is None else NENHUM_ITEM.format(item))
             return
         uid, name_pt, tier = rows[0]
 
@@ -208,6 +221,9 @@ class MarketCog(commands.Cog):
             # é referência melhor que "sem preço" (o rodapé avisa que é antigo).
             prices = await database.run_db(_get_prices, uid, max_age_minutes=1440)
             stale = bool(prices)
+        if prices is None:
+            await so_para_quem_pediu(interaction, BANCO_FORA)
+            return
         if not prices:
             await so_para_quem_pediu(
                 interaction,
@@ -278,7 +294,8 @@ class MarketCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         rows = await database.run_db(_search_items, item, limit=1)
         if not rows:
-            await interaction.followup.send(f'❌ Nenhum item encontrado pra "{item}".', ephemeral=True)
+            await interaction.followup.send(BANCO_FORA if rows is None else NENHUM_ITEM.format(item),
+                                            ephemeral=True)
             return
         uid, name_pt, tier = rows[0]
         quality = qualidade.value if qualidade else 1
@@ -311,6 +328,9 @@ class MarketCog(commands.Cog):
     async def meus_alertas(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         alerts = await database.run_db(_get_user_alerts, str(interaction.user.id))
+        if alerts is None:
+            await interaction.followup.send(BANCO_FORA, ephemeral=True)
+            return
         if not alerts:
             await interaction.followup.send('Você não tem alertas ativos. Crie um com `/alerta_preco`.', ephemeral=True)
             return
@@ -335,8 +355,11 @@ class MarketCog(commands.Cog):
         ok = await database.run_db(_remove_alert, str(interaction.user.id), id)
         if ok:
             await interaction.followup.send(f'✅ Alerta #{id} removido.', ephemeral=True)
+        elif ok is None:
+            await interaction.followup.send(BANCO_FORA, ephemeral=True)
         else:
-            await interaction.followup.send(f'❌ Alerta #{id} não encontrado (ou não é seu).', ephemeral=True)
+            await interaction.followup.send(f'❌ Alerta #{id} não encontrado (ou não é seu). '
+                                            'Veja o número em `/meus_alertas`.', ephemeral=True)
 
 
 async def setup(bot):

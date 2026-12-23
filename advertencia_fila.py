@@ -3,10 +3,10 @@
 Grava o pedido na tabela advertencia_fila; o bot (advertencias.py) pega em até
 30s, manda as DMs e grava o resumo de volta.
 
-Roda pelo Railway, que injeta a conexão sem ninguém ver a senha:
-  railway run --service Postgres python advertencia_fila.py pedir --nicks "a, b" --motivo "..."
-  railway run --service Postgres python advertencia_fila.py ver        (últimos pedidos)
-  railway run --service Postgres python advertencia_fila.py contagem   (faltas por nick)
+Roda dentro do container do bot no Railway, que já tem a conexão com o banco:
+  python advertencia_fila.py pedir --nicks "a, b" --motivo "..."
+  python advertencia_fila.py ver        (últimos pedidos)
+  python advertencia_fila.py contagem   (faltas por nick)
 
 Nunca imprime a URL do banco.
 """
@@ -21,11 +21,12 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 
 def conectar():
-    # De fora do Railway só a URL pública alcança o banco; a DATABASE_URL do
-    # serviço aponta pro endereço interno (postgres.railway.internal).
-    bruta = os.environ.get('DATABASE_PUBLIC_URL') or os.environ.get('DATABASE_URL')
+    # Só a DATABASE_URL, que aponta pro endereço interno do Railway. A pública era
+    # usada antes dela: se um dia abrissem a porta do banco, o pedido passaria pela
+    # internet sem ninguém ter escolhido (SEG-18, revisão de 12/2026).
+    bruta = os.environ.get('DATABASE_URL')
     if not bruta:
-        sys.exit('Sem DATABASE_PUBLIC_URL: rode com  railway run --service Postgres ...')
+        sys.exit('Sem DATABASE_URL: rode dentro do container do bot no Railway.')
     u = urlparse(bruta)
     return pg8000.dbapi.connect(host=u.hostname, port=u.port or 5432, database=u.path[1:],
                                 user=u.username, password=u.password, ssl_context=True, timeout=15)
@@ -46,7 +47,9 @@ def pedir(c, nicks, motivo, autor):
 
 
 def ver(c, quantos):
-    c.execute('''SELECT id, status, created_at, motivo, resumo FROM advertencia_fila
+    # O banco guarda em UTC; aqui sai no horário de Brasília, como no bot.
+    c.execute('''SELECT id, status, created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Sao_Paulo',
+                        motivo, resumo FROM advertencia_fila
                  ORDER BY id DESC LIMIT %s''', (quantos,))
     for pid, status, quando, motivo, resumo in c.fetchall():
         print(f'#{pid} [{status}] {quando:%d/%m %H:%M} — {motivo}')
@@ -74,7 +77,7 @@ def main():
     p = sub.add_parser('pedir')
     p.add_argument('--nicks', required=True)
     p.add_argument('--motivo', required=True)
-    p.add_argument('--autor', default='gayzaoviadao (via Claude)')
+    p.add_argument('--autor', default='Liderança (via Claude)')
     v = sub.add_parser('ver')
     v.add_argument('--quantos', type=int, default=3)
     sub.add_parser('contagem')

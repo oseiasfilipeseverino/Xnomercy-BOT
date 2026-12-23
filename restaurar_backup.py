@@ -99,9 +99,10 @@ def _desarmar(c, doc):
             print('  evento ' + str(ev) + ' ("' + str(titulo) + '") esperava o bot: marcado como finalizado, confira')
     if 'advertencia_fila' in doc['tabelas']:
         # Pedido que esperava o bot: ele daria a advertência e mandaria a DM de novo.
+        # O "enviando" também: o bot retoma o que ficou parado no meio (BUG-E6).
         c.execute("UPDATE advertencia_fila SET status='desarmado', "
                   "resumo='Desarmado ao restaurar o backup: nada foi enviado de novo.' "
-                  "WHERE status='pendente' RETURNING id, motivo")
+                  "WHERE status IN ('pendente', 'enviando') RETURNING id, motivo")
         for pid, motivo in c.fetchall():
             print('  pedido de advertência ' + str(pid) + ' ("' + str(motivo) + '") estava na fila: '
                   'desarmado, ninguém recebeu de novo. Se ainda valer, peça de novo')

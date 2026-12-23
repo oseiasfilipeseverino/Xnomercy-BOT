@@ -7,9 +7,11 @@ falha, propagação da exceção), não o SQL em si.
 
 Uso:  python test_regressao.py
 """
+import asyncio
 import json
 import re
 import sys
+import types
 import database
 import bank
 import discord_utils as _du
@@ -183,20 +185,63 @@ casos = [
     ('1.200.000',  1_200_000, 'ponto como milhar (BR)'),
     ('1,200,000',  1_200_000, 'virgula como milhar (US)'),
     ('1200000',    1_200_000, 'sem separador'),
-    ('1.200,50',   1_200,     'ponto milhar + virgula decimal'),
-    ('1,200.50',   1_200,     'virgula milhar + ponto decimal'),
-    ('2.5',        2,         'decimal simples trunca'),
+    ('1.500.000',  1_500_000, 'ponto como milhar (BR)'),
+    ('1 500 000',  1_500_000, 'espaco como milhar'),
+    ('1\xa0500\xa0000 ', 1_500_000, 'espaco especial de texto colado'),
+    ('1.200',      1_200,     'um grupo so'),
     ('500',        500,       'valor pequeno'),
-    ('1.200.000 prata', 1_200_000, 'com sufixo'),
+    ('0',          0,         'reparo zerado'),
+    (' 1.200.000 prata ', 1_200_000, 'com sufixo'),
     ('-500',       -500,      'negativo'),
+    ('10m',        10_000_000, 'm = milhao, como o jogo mostra'),
+    ('500K',       500_000,   'k = mil'),
+    ('1,5m',       1_500_000, 'com a letra, a virgula so pode ser decimal'),
+    ('1.25 m',     1_250_000, 'idem com ponto e espaco'),
+    ('1.000.000.000', 1_000_000_000, 'o teto ainda passa'),
     ('abc',        None,      'texto invalido'),
     ('',           None,      'vazio'),
-    ('1.2.3.4',    1234,      'varios pontos = todos milhar'),
+    (None,         None,      'nada'),
+    ('prata',      None,      'so a palavra'),
+    # BUG-D7: recusar em vez de adivinhar. Prata mexida por engano nao volta sozinha.
+    ('12.000.00',  None,      'falta um zero: virava 1,2 milhao'),
+    ('12 000 00',  None,      'idem com espaco'),
+    ('1.2.3.4',    None,      'grupos sem 3 casas: virava 1234'),
+    ('1,5',        None,      '1,5 milhao virava 1 prata'),
+    ('2.5',        None,      'decimal'),
+    ('1.200,50',   None,      'decimal: nao existe centavo de prata'),
+    ('1,200.50',   None,      'idem no formato americano'),
+    ('1.200,000',  None,      'separadores misturados'),
+    ('0,500',      None,      'comeca com zero: meio milhao ou 500?'),
+    ('1.200k',     None,      '1,2 mil ou 1200 mil?'),
+    ('10 mil',     None,      'so k e m'),
+    ('1.000.000.001', None,   'acima do teto'),
+    ('12000000000', None,     'zeros a mais'),
+    ('1001m',      None,      'teto tambem com a letra'),
+    ('9' * 5000,   None,      'nem com 5 mil digitos o comando cai'),
 ]
 for entrada, esperado, label in casos:
-    obtido = bank.parse_prata(entrada)
-    checar(obtido == esperado, f'parse_prata({entrada!r}) -> {obtido!r}, esperado {esperado!r} ({label})')
+    try:
+        obtido = bank.parse_prata(entrada)
+    except Exception as e:
+        obtido = repr(e)[:60]
+    checar(obtido == esperado, f'parse_prata({str(entrada)[:20]!r}) -> {obtido!r}, esperado {esperado!r} ({label})')
 print(f'   {len(casos)} formatos conferidos')
+
+
+# quem digitou errado precisa saber como escrever, e nada pode ser gravado
+class RespostaFalsa:
+    textos = []
+
+    async def send_message(self, texto, ephemeral=False):
+        self.textos.append((texto, ephemeral))
+
+
+for digitado in ('1,5', '12.000.00', '12000000000'):
+    RespostaFalsa.textos = []
+    lido = asyncio.run(bank._ler_valor(types.SimpleNamespace(response=RespostaFalsa()), digitado))
+    texto, privado = (RespostaFalsa.textos or [('aceitou sem avisar', False)])[0]
+    checar(lido is None and privado and all(t in texto for t in ('`1.200.000`', '`10m`', '1 bilhão')),
+           f'/transferir_saldo {digitado}: recusa e ensina a escrever ({lido!r}, {texto!r})')
 
 # fmt tem que sair com VIRGULA (pedido explicito) e sem fracao
 checar(bank.fmt(2_316_800) == '2,316,800 prata', f'fmt errado: {bank.fmt(2_316_800)!r}')
@@ -441,7 +486,7 @@ secao('TODOS os embeds do fluxo de evento aguentam a guild crescendo')
 import discord as _dd
 import scheduled_events as _se
 
-_NOMES = ['[REC]⚔️LKMAJOR', '[🌸][Officer]SPOKS777 Sombra', '[STAFF]LapreoTheKing']
+_NOMES = ['[REC]⚔️TROVOADA', '[🌸][Officer]NEVOA777 Sombra', '[STAFF]ReiDoGeloTotal']
 
 
 def _ok(e, rotulo):
@@ -815,7 +860,7 @@ secao('falha de banco nao pode virar resposta normal')
 # indistinguiveis. Pior caso encontrado: assign_slot devolvia 'already_taken'
 # pra QUALQUER falha, entao banco fora do ar dizia "slot ja esta ocupado".
 _LIMPEZA = ('pass', 'try', 'except', 'finally', 'conn.close()', 'conn.rollback()',
-            'c.close()', 'cur.close()')
+            'c.close()', 'cur.close()', 'fechar(conn)')
 
 
 def _engole(h):

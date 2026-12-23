@@ -6,6 +6,8 @@ comando so' listava. Agora o botao faz, so' pra quem rodou o comando.
 Executa o botao com Discord de mentira. Uso:  python test_amigos_corrigir.py
 """
 import asyncio
+import contextlib
+import io
 import pathlib
 import sys
 import types
@@ -59,10 +61,10 @@ def inter(uid):
 
 
 async def rodar():
-    a = Pessoa('[AMG] Poizons', [AMIGO])
-    b = Pessoa('[AMG] SirTrovao', [AMIGO, MEMBRO])
+    a = Pessoa('[AMG] Veneno', [AMIGO])
+    b = Pessoa('[AMG] SirNevoa', [AMIGO, MEMBRO])
     dono = Pessoa('👑 Lider', [AMIGO], trava_nick=True)
-    view = ap.CorrigirAmigosView([(a, 'Poizons'), (b, 'SirTrovao'), (dono, 'Lider')], 42, MEMBRO, AMIGO)
+    view = ap.CorrigirAmigosView([(a, 'Veneno'), (b, 'SirNevoa'), (dono, 'Lider')], 42, MEMBRO, AMIGO)
     checar(view.corrigir.label == 'Corrigir os 3', f'botao diz quantos ({view.corrigir.label})')
 
     outro = inter(7)
@@ -72,11 +74,26 @@ async def rodar():
 
     autor = inter(42)
     await view.corrigir.callback(autor)
-    checar(a.roles == [MEMBRO] and a.nick == '[NM] Poizons', f'Amigo vira Membro com [NM] ({a.roles}, {a.nick})')
-    checar(b.roles == [MEMBRO] and b.nick == '[NM] SirTrovao', 'quem ja era Membro so perde o Amigo')
+    checar(a.roles == [MEMBRO] and a.nick == '[NM] Veneno', f'Amigo vira Membro com [NM] ({a.roles}, {a.nick})')
+    checar(b.roles == [MEMBRO] and b.nick == '[NM] SirNevoa', 'quem ja era Membro so perde o Amigo')
     checar(dono.roles == [MEMBRO] and dono.nick == '👑 Lider', 'nick travado (dono) nao impede o cargo')
     checar(autor.followup.msgs and 'Corrigidos: 3' in autor.followup.msgs[-1], f'resumo ({autor.followup.msgs})')
     checar(view.corrigir.disabled, 'botao desliga depois de usado')
+
+    # UX-9: "falharam: Alguem (Forbidden)" não dizia o que fazer, e o motivo não ia para o log.
+    class Travada(Pessoa):
+        async def remove_roles(self, r, **kw):
+            raise discord.Forbidden(types.SimpleNamespace(status=403, reason='Forbidden'), 'Missing Permissions')
+    c, d = Travada('[AMG] Neblina', [AMIGO]), Pessoa('[AMG] Ferrugem', [AMIGO])
+    autor = inter(42)
+    with contextlib.redirect_stderr(io.StringIO()) as log:
+        await ap.CorrigirAmigosView([(c, 'Neblina'), (d, 'Ferrugem')], 42, MEMBRO, AMIGO).corrigir.callback(autor)
+    dito = autor.followup.msgs[-1] if autor.followup.msgs else ''
+    checar(d.roles == [MEMBRO] and 'Corrigidos: 1' in dito, f'a falha de um nao para os outros ({dito!r})')
+    checar('Neblina' in dito and 'Forbidden' not in dito and 'cargo do bot' in dito,
+           f'diz quem ficou e o que fazer, sem o erro tecnico ({dito!r})')
+    checar('Neblina' in log.getvalue() and 'Missing Permissions' in log.getvalue(),
+           f'o motivo sai no log de erros ({log.getvalue()!r})')
 
 asyncio.run(rodar())
 if falhas:

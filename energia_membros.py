@@ -11,6 +11,8 @@ como era antes.
 import json
 import sys
 
+from database import desfazer
+
 
 def membros_guardados(cursor, conn=None):
     """Nomes em minúsculas da última lista de membros, ou None. Com `conn`, desfaz a
@@ -23,10 +25,7 @@ def membros_guardados(cursor, conn=None):
     except Exception as e:
         print(f'[energia_membros] lista de membros ilegivel ({e!r}): cobrando como antes', file=sys.stderr)
         if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
+            desfazer(conn)
         return None
 
 

@@ -17,10 +17,10 @@ import sys
 from discord.ext import commands, tasks
 
 import database
-from discord_utils import (alertar_financeiro, cortar, add_lista, violacoes,
-                           log_channel, LIM_TITULO, LIM_DESCRICAO)
-from permissions import is_financial
-from view_utils import LoggedView
+from discord_utils import (alertar_financeiro, cortar, add_lista, violacoes, sem_derrubar,
+                           log_channel, DM_FECHADA, LIM_TITULO, LIM_DESCRICAO)
+from permissions import is_financial, SO_LIDERANCA
+from view_utils import JA_RESOLVIDO, LoggedView
 
 
 async def _log(guild, message: str):
@@ -102,7 +102,7 @@ class SitePendingSplitView(LoggedView):
 
     async def _aprovar(self, interaction: discord.Interaction):
         if not is_financial(interaction.user):
-            await interaction.response.send_message('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
 
         # Defer imediato. O Discord exige a 1a resposta em 3s, e daqui pra baixo
@@ -113,7 +113,7 @@ class SitePendingSplitView(LoggedView):
 
         split = await database.run_db(database.get_pending_split, self.split_id)
         if not split or split['status'] != 'pending':
-            await interaction.followup.send('❌ Já processado.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         # Tudo que pode falhar vem ANTES de aprovar. Com a leitura do evento e o
@@ -123,9 +123,10 @@ class SitePendingSplitView(LoggedView):
         try:
             participants = json.loads(split['participants_json'])
         except (TypeError, ValueError) as e:
-            print(f'[site_splits] split {self.split_id} com participantes ilegíveis: {e!r}')
+            print(f'[site_splits] split {self.split_id} com participantes ilegíveis: {e!r}', file=sys.stderr)
             await interaction.followup.send(
-                '❌ Não consegui ler os participantes deste split. Nada foi aprovado.', ephemeral=True)
+                '❌ Não consegui ler os participantes deste split. Nada foi aprovado: recuse e peça para '
+                'refazerem o split no site.', ephemeral=True)
             return
         try:
             event = await database.run_db(database.get_scheduled_event, split['event_id'])
@@ -136,7 +137,7 @@ class SitePendingSplitView(LoggedView):
 
         # Atômico — se o site aprovou primeiro (tela /gestao/splits), perde a corrida aqui.
         if not await database.run_db(database.approve_pending_split, self.split_id, interaction.user.display_name):
-            await interaction.followup.send('❌ Já processado por outra pessoa.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         # O crédito é tudo-ou-nada (uma transação só). Se falhar, NADA foi
@@ -154,9 +155,9 @@ class SitePendingSplitView(LoggedView):
             except Exception as e2:
                 print(f'[site_splits] devolver split {self.split_id} para pendente: {e2!r}', file=sys.stderr)
                 voltou = False
-            situacao = ('O split voltou para **pendente** — basta clicar em Aprovar de novo.' if voltou else
-                        f'**O split #{self.split_id} ficou preso como aprovado sem pagamento** — '
-                        'precisa de correção manual no banco (status de volta para pending).')
+            situacao = ('O split voltou para **pendente**: clique em Aprovar de novo.' if voltou else
+                        f'**O split #{self.split_id} ficou preso como aprovado sem pagamento.** '
+                        'Avise quem cuida do bot: o conserto é no banco (status de volta para pending).')
             try:
                 await alertar_financeiro(
                     interaction.guild,
@@ -164,7 +165,7 @@ class SitePendingSplitView(LoggedView):
                     f'**{split.get("event_title", "Evento")}** — {len(participants)} participante(s).\n'
                     f'Aprovado por {interaction.user.display_name}, mas o crédito falhou.\n\n'
                     f'{situacao}\n'
-                    f'Erro: `{str(e)[:300]}`')
+                    f'_O erro técnico está no log do bot._')
             except Exception as e3:
                 print(f'[site_splits] alerta da falha do split {self.split_id}: {e3!r}', file=sys.stderr)
             await interaction.followup.send(
@@ -226,7 +227,7 @@ class SitePendingSplitView(LoggedView):
         for p in participants:
             amt = p.get('amount', 0)
             if amt > 0 and p.get('discord_id'):
-                try:
+                with sem_derrubar('split pago: DM', *DM_FECHADA):
                     membro = interaction.guild.get_member(int(p['discord_id']))
                     if membro:
                         dm = discord.Embed(
@@ -237,8 +238,6 @@ class SitePendingSplitView(LoggedView):
                             color=cores.OURO
                         )
                         await membro.send(embed=dm)
-                except Exception:
-                    pass
 
     async def _recusar(self, interaction: discord.Interaction):
         # defer antes de tudo: as consultas abaixo passam pelo run_db (nao
@@ -247,16 +246,16 @@ class SitePendingSplitView(LoggedView):
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
         if not is_financial(interaction.user):
-            await interaction.followup.send('❌ Apenas Líder ou Vice Líder.', ephemeral=True)
+            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
 
         split = await database.run_db(database.get_pending_split, self.split_id)
         if not split or split['status'] != 'pending':
-            await interaction.followup.send('❌ Já processado.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         if not await database.run_db(database.reject_pending_split, self.split_id, interaction.user.display_name):
-            await interaction.followup.send('❌ Já processado por outra pessoa.', ephemeral=True)
+            await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         try:
@@ -368,7 +367,7 @@ class SiteSplitsCog(commands.Cog):
                         n = self._falhas.get(sid, 0) + 1
                         self._falhas[sid] = n
                         print(f'[site_splits] erro ao postar split {sid} '
-                              f'(tentativa {n}): {e}', file=sys.stderr)
+                              f'(tentativa {n}): {e!r}', file=sys.stderr)
                         if n == self.MAX_TENTATIVAS:
                             await alertar_financeiro(
                                 guild, 'Split não chegou no Discord',
@@ -377,7 +376,7 @@ class SiteSplitsCog(commands.Cog):
                                 f'falhou {n}x ao ser postado aqui.\n\n'
                                 f'A prata NÃO foi movimentada. Aprove em '
                                 f'**/gestao/splits** no site.\n'
-                                f'Erro: `{str(e)[:250]}`')
+                                f'_O erro técnico está no log do bot._')
                 break  # só o servidor principal tem canal financeiro configurado
         except Exception as e:
             print(f'[site_splits] erro no ciclo de postagem: {e}', file=sys.stderr)

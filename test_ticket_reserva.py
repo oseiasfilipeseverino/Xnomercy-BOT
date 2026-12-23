@@ -128,6 +128,24 @@ async def rodar():
     checar(any('Tickets Regear 2' in m and '/arquivar' in m for m in logs),
            f'avisa no canal de logs que abriu a continuação ({logs})')
 
+    # UX-9: dizia "Você já tem um ticket aberto: canal não encontrado" e mais nada. No
+    # regear, mandava pôr a morte nova num canal que não existe mais.
+    print('\n-- já tem ticket aberto: diz onde está e o que fazer')
+    guild.get_channel = lambda i: Canal() if i == 555 else None
+    for tipo, canal, diz, faca in (
+            ('suporte', '555', '#ticket', 'fechar ticket'),
+            ('regear', '555', '#ticket', 'adicione a morte nova nele'),
+            ('suporte', '556', 'não existe mais', 'avise quem cuida do bot'),
+            ('regear', '556', 'não existe mais', 'avise quem cuida do bot'),
+            ('suporte', database.RESERVA_PREFIXO + '9:suporte', 'sendo criado', 'avise quem cuida do bot')):
+        resp.clear()
+        resp.update(reservar_ticket=None, get_open_ticket={'channel_id': canal})
+        i = inter()
+        await tickets.TicketButton(tipo).callback(i)
+        dito = i.followup.msgs[-1]
+        checar(diz in dito and faca in dito.lower(), f'{tipo}, {canal}: {dito!r}')
+    checar(not criados[1:], 'e não cria outro canal')
+
 
 asyncio.run(rodar())
 print()

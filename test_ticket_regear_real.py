@@ -1,6 +1,6 @@
 """Regear: mais de um ticket aberto por pessoa, mas só um pedido sendo montado (18/11/2026).
 
-LapreoTheKing: "se já tem um ticket em aberto os cara não consegue abrir outro
+Pedido da staff: "se já tem um ticket em aberto os cara não consegue abrir outro
 ticket de regear". Quem tinha pedido aprovado esperando pagamento não conseguia
 pedir a morte seguinte. Outros tipos de ticket continuam um aberto por vez.
 

@@ -115,10 +115,69 @@ checar(permissions.has_permission(Membro('Staff'), 'financial') is True,
 checar(permissions._cache['financial'][0] == ['Staff'],
        'falha nao apaga nem sobrescreve o cache')
 
-database.get_permission_roles = lambda p: (_ for _ in ()).throw(
-    AssertionError('nao devia reconsultar: a falha nao pode renovar o TTL'))
-checar(permissions.has_permission(Membro('Staff'), 'financial') is True,
-       'depois da falha o valor bom continua valendo')
+database.get_permission_roles = falso
+chamadas['n'] = 0
+checar(permissions.has_permission(Membro('Staff'), 'financial') is True and chamadas['n'] == 0,
+       f'depois da falha o valor bom vale por mais 5 min, sem nova consulta a cada clique ({chamadas["n"]})')
+
+# ── PERF-03 (revisao de dezembro): cache vencido nao pode segurar o bot ───────
+# A leitura era feita no laco principal. Com o banco lento, cada clique parava o bot
+# inteiro por ate 15s; e o erro nao renovava o relogio, entao todo clique tentava de
+# novo. Agora responde com o que tem e rele em segundo plano.
+import asyncio
+
+
+async def com_banco_lento(resultado, no_meio=None):
+    """Cache vencido e banco levando 0,4s. Devolve o que se viu em cada momento."""
+    leituras, folgas = [], []
+
+    def lento(perm):
+        leituras.append(perm)
+        time.sleep(0.4)
+        if isinstance(resultado, Exception):
+            raise resultado
+        return resultado
+    database.get_permission_roles = lento
+    permissions._cache['financial'] = (['Staff'], time.time() - 9999)
+
+    async def bater():
+        # Se alguem segurar o laco, o intervalo entre duas batidas cresce.
+        while True:
+            antes = time.perf_counter()
+            await asyncio.sleep(0.01)
+            folgas.append(time.perf_counter() - antes)
+    batida = asyncio.create_task(bater())
+    await asyncio.sleep(0.03)
+    durante = [permissions.has_permission(Membro('Staff'), 'financial') for _ in range(50)]
+    await asyncio.sleep(0.05)
+    if no_meio:
+        no_meio()
+    await asyncio.sleep(0.6)
+    batida.cancel()
+    return durante, max(folgas), leituras
+
+print('\n-- cache vencido com o banco lento')
+durante, folga, leituras = asyncio.run(com_banco_lento(['Lider']))
+checar(all(durante), 'responde na hora com o valor que tinha')
+checar(folga < 0.25, f'o bot nao para enquanto o banco responde (maior parada: {folga:.2f}s)')
+checar(len(leituras) == 1, f'50 cliques, uma leitura so ({len(leituras)})')
+checar(permissions._cache['financial'][0] == ['Lider'], 'quando o banco responde, a lista nova passa a valer')
+
+for nome, resultado in (('devolve None', None), ('levanta erro', RuntimeError('banco fora'))):
+    durante, folga, leituras = asyncio.run(com_banco_lento(resultado))
+    database.get_permission_roles = falso
+    chamadas['n'] = 0
+    ainda = permissions.has_permission(Membro('Staff'), 'financial')
+    checar(all(durante) and folga < 0.25 and len(leituras) == 1 and ainda and chamadas['n'] == 0,
+           f'banco fora ({nome}): continua valendo o antigo e nao tenta de novo a cada clique '
+           f'(parada {folga:.2f}s, {len(leituras)} leitura(s))')
+
+# A lideranca muda a permissao enquanto a releitura esta no caminho: ela traz a lista
+# de antes, e nao pode voltar para a memoria.
+asyncio.run(com_banco_lento(['Staff', 'Cargo Tirado'], no_meio=permissions.invalidar))
+checar('financial' not in permissions._cache, 'releitura que comecou antes da mudanca e descartada')
+database.get_permission_roles = lambda p: ['Lider']
+checar(permissions.has_permission(Membro('Cargo Tirado'), 'financial') is False, 'quem perdeu o cargo nao passa')
 
 # E o oposto: permissao que de verdade nao tem cargo nenhum segue negando.
 database.get_permission_roles = lambda p: []
@@ -128,7 +187,6 @@ checar(permissions.has_permission(Membro('Staff'), 'financial') is False,
 
 # aquecer() no boot nao pode gravar falha no cache: o on_ready roda logo depois
 # do init_db, que e' o momento de maior disputa no banco.
-import asyncio
 database.get_permission_roles = lambda p: None
 database.run_db = lambda fn, *a: asyncio.sleep(0, result=fn(*a))
 permissions.invalidar()

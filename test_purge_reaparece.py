@@ -60,6 +60,7 @@ async def ciclo(segunda_tem_fulano):
     cog._get_contagem_oficial = lambda gid: 21
     database.purge_strike_add = lambda did, nick: 99
     database.purge_strike_clear = lambda did: None
+    database.vincular_quem_falta = lambda pares: 0
     database.get_config = lambda k, *a: ''
     await ap.AutoPurgeCog.purge_check_task.coro(cog)
     return feito

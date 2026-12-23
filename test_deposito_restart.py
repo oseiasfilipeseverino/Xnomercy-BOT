@@ -113,7 +113,10 @@ async def rodar():
     chamadas.clear()
     i = clique('⏳ Aprovação Pendente — Evento #0042')
     await view.recusar.callback(i)
-    checar(('reject_event', (42, 'Lider')) in chamadas, 'recusa o evento certo')
+    checar(('reject_event', (42, 1)) in chamadas, 'recusa o evento certo')
+    i = clique('⏳ Aprovação Pendente — Evento #0042 (2º envio)')
+    await view.recusar.callback(i)
+    checar(('reject_event', (42, 2)) in chamadas, 'e o envio certo, lido do título')
 
     # título sem evento: avisa em vez de ficar mudo
     i = clique('qualquer coisa')

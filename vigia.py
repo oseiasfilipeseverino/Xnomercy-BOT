@@ -31,7 +31,8 @@ def site_responde(url=SITE_URL):
             return None
         return f'HTTP {r.status_code}'
     except requests.RequestException as e:
-        return type(e).__name__
+        print(f'[vigia] erro ao abrir o site: {e!r}', flush=True, file=sys.stderr)
+        return 'não respondeu a tempo' if isinstance(e, requests.Timeout) else 'não consegui conectar'
 
 
 class Vigia(commands.Cog):
@@ -75,7 +76,7 @@ class Vigia(commands.Cog):
             self.caiu_em = time.time()
             await self._dm_dono(
                 f'🔴 **O site caiu** ({SITE_URL}): {FALHAS_PARA_AVISAR} tentativas seguidas sem resposta '
-                f'({motivo}).\n> Eu aviso aqui quando ele voltar.')
+                f'({motivo}).\n> Confira o serviço do site no Railway. Eu aviso aqui quando ele voltar.')
 
     @tasks.loop(minutes=1)
     async def minuto(self):

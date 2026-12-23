@@ -90,6 +90,51 @@ tr = [threading.Thread(target=lambda: res.append(D.confiscar_saida(d, 'L'))) for
 checar(sorted(x for x in res if x) == [3_000_000] and saldo('5') == 0, f'só um confisca ({res})')
 checar(len(sql("SELECT 1 FROM transactions WHERE discord_id='5'")) == 1, 'uma linha no extrato')
 
+print('\n-- zerar ou confiscar no mesmo instante de outro lançamento')
+
+
+def enquanto_outro_grava(valor, funcao):
+    """Outro lançamento já mexeu no saldo e ainda não confirmou quando `funcao` chega: ela espera a vez."""
+    jogador('6', 1000)
+    c = D.get_connection()
+    k = c.cursor()
+    k.execute("UPDATE players SET balance=balance+%s WHERE discord_id='6'", (valor,))
+    D._inserir_extrato(k, '6', valor, ('loot', 'no mesmo instante', 'x'))
+    t = threading.Thread(target=funcao)
+    t.start()
+    t.join(0.5)
+    esperou = t.is_alive()
+    c.commit()
+    D.release(c)
+    t.join(20)
+    return esperou, saldo('6'), float(sql("SELECT SUM(amount) FROM transactions WHERE discord_id='6'")[0][0])
+
+
+def zerar():
+    # O ensure_player grava na mesma linha e esperaria antes: a corrida é entre ele e a leitura do saldo.
+    cadastro, D.ensure_player = D.ensure_player, lambda *a: None
+    try:
+        D.zero_player_balance('6', 'Teste', ('zero', 'zerado', 'L'))
+    finally:
+        D.ensure_player = cadastro
+
+
+d = saida('6', 1000)
+for rotulo, valor, funcao, sobra in (('zerar x pagamento de 500', 500, zerar, 0),
+                                     ('zerar x outro líder zerando', -1000, zerar, 0),
+                                     ('confiscar x pagamento de 500', 500, lambda: D.confiscar_saida(d, 'L'), 500)):
+    esperou, ficou, extrato = enquanto_outro_grava(valor, funcao)
+    checar(esperou and ficou == sobra and extrato == ficou - 1000,
+           f'{rotulo}: o extrato bate com o saldo (de 1000 para {ficou:.0f}, extrato {extrato:.0f})')
+
+print('\n-- finalizar evento')
+ev = sql("INSERT INTO events(guild_id,creator_id,creator_name,title) VALUES('1','1','x','E0') RETURNING id")[0][0]
+checar(D.finish_event(ev) is True, 'o primeiro clique finaliza')
+checar(D.finish_event(ev) is False, 'o segundo não finaliza de novo')
+checar(D.deposit_event(ev, 100, 0, 100) == 1, 'o depósito vai para aprovação')
+checar(D.finish_event(ev) is False and sql('SELECT status FROM events WHERE id=%s', ev)[0][0] == 'pending',
+       'um clique atrasado em Finalizar não tira o evento da aprovação')
+
 print('\n-- strike do purge')
 sql("DELETE FROM purge_strikes")
 s1 = D.purge_strike_add('9', 'Nick')

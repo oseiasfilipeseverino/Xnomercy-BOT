@@ -23,6 +23,11 @@ import sys
 
 BASE = pathlib.Path(__file__).parent.parent
 PROJS = {'bot': BASE / 'BOT XNOMERCY CLAUDE', 'site': BASE / 'SITE XNOMERCY CLAUDE'}
+# O site é repositório privado e não vai para o CI do bot: sem a pasta, pula só a parte
+# dele. A do bot tem que existir: sem ela a varredura abaixo aprovaria zero arquivos.
+if not PROJS['site'].is_dir():
+    del PROJS['site']
+    print('  (pasta do site não encontrada: parte do site pulada)')
 
 falhas = []
 
@@ -86,15 +91,16 @@ if suspeitas:
 
 # ── 2. Os depositos de split truncam ──────────────────────────────────────────
 print('\n-- os caminhos que creditam de verdade --')
-for proj, raiz, nome in (('bot', PROJS['bot'], 'database.py'),
-                         ('site', PROJS['site'], 'db.py')):
+for proj, raiz in PROJS.items():
+    nome = {'bot': 'database.py', 'site': 'db.py'}[proj]
     t = (raiz / nome).read_text(encoding='utf-8', errors='replace')
     checar("int(p.get('amount', 0))" in t or "int(p.get('amount',0))" in t,
            f'{proj}/{nome}: o deposito de split trunca o valor por participante')
 
-t = (PROJS['site'] / 'rotas' / 'gestao.py').read_text(encoding='utf-8', errors='replace')
-checar('int(float(request.form.get(' in t,
-       'site/gestao.py: o ajuste manual de saldo trunca o valor do formulario')
+if 'site' in PROJS:
+    t = (PROJS['site'] / 'rotas' / 'gestao.py').read_text(encoding='utf-8', errors='replace')
+    checar('int(float(request.form.get(' in t,
+           'site/gestao.py: o ajuste manual de saldo trunca o valor do formulario')
 
 # ── 3. O detector precisa acusar ──────────────────────────────────────────────
 print('\n-- afericao --')

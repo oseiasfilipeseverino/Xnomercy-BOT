@@ -86,10 +86,10 @@ class Inter:
         self.user = types.SimpleNamespace(display_name='Oseias', roles=[], id=1)
 
 
-NO_SERVIDOR = Membro('111111111111111111', '[NM] MatsukeZ')
+NO_SERVIDOR = Membro('111111111111111111', '[NM] Caramelo')
 BANCO = {
-    '111111111111111111': {'discord_id': '111111111111111111', 'username': 'MatsukeZ', 'balance': 500},
-    '222222222222222222': {'discord_id': '222222222222222222', 'username': 'snook222', 'balance': 1500},
+    '111111111111111111': {'discord_id': '111111111111111111', 'username': 'Caramelo', 'balance': 500},
+    '222222222222222222': {'discord_id': '222222222222222222', 'username': 'pedra222', 'balance': 1500},
 }
 TXS = [{'amount': 1500, 'created_at': '2026-09-01T20:00:00', 'description': 'Split BAU DOURADO',
         'type': 'split', 'created_by': 'Oseias'}]
@@ -136,20 +136,20 @@ print('\n-- os tres jeitos de apontar a pessoa')
 threads_de_banco.clear()
 i, emb, erro = rodar('<@111111111111111111>')
 checar(erro is None, f'mencao de quem esta no servidor nao quebra ({erro!r})')
-checar(emb is not None and emb.author.name == '[NM] MatsukeZ',
+checar(emb is not None and emb.author.name == '[NM] Caramelo',
        'e o extrato sai no nome de quem foi mencionado')
 checar('_resolve_members' in threads_de_banco,
        'a busca da mencao/ID vai pro executor do banco, fora do loop do Discord')
 
 i, emb, erro = rodar('222222222222222222')
 checar(erro is None, f'ID cru de quem SAIU nao quebra ({erro!r})')
-checar(emb is not None and 'snook222' in emb.author.name and 'não está mais' in emb.author.name,
+checar(emb is not None and 'pedra222' in emb.author.name and 'não está mais' in emb.author.name,
        'e mostra que a pessoa saiu')
 checar(emb is not None and '1,500' in (emb.description or '') and 'Split BAU DOURADO' in emb.description,
        'com a movimentacao dela')
 
-i, emb, erro = rodar('snook')
-checar(erro is None and emb is not None and 'snook222' in emb.author.name,
+i, emb, erro = rodar('pedra')
+checar(erro is None and emb is not None and 'pedra222' in emb.author.name,
        'por NOME continua funcionando')
 
 i, emb, erro = rodar('ninguemcomessenome')

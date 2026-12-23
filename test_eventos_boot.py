@@ -116,7 +116,8 @@ try:
               'description': '', 'link_url': '', 'created_by': 'X'}
 
     async def run_db_evento(fn, *a, **kw):
-        return {'get_scheduled_event': dict(evento), 'get_slot_assignments': []}[fn.__name__]
+        return {'get_scheduled_event': dict(evento), 'get_slot_assignments': [],
+                'get_evento_imagem_id': None}[fn.__name__]
     database.run_db = run_db_evento
     o1 = saida(cog._update_embed(711))
     o2 = saida(cog._update_embed(711))

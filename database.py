@@ -1567,6 +1567,25 @@ def get_scheduled_event(event_id):
     finally:
         release(conn)
 
+def get_evento_imagem_id(event_id):
+    """Id da imagem da composição do evento, ou None (23/12/2026).
+
+    O site grava em evento_imagem quando o evento nasce de um template com
+    imagem. A tabela é criada pelo site: antes dele publicar ela não existe, e
+    aí o evento simplesmente sai sem imagem."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT imagem_id FROM evento_imagem WHERE event_id=%s', (event_id,))
+        r = c.fetchone()
+        return r[0] if r else None
+    except Exception as e:
+        print(f'[get_evento_imagem_id] {e!r}', file=sys.stderr)
+        desfazer(conn)
+        return None
+    finally:
+        release(conn)
+
 def get_active_scheduled_events():
     conn = get_connection()
     try:

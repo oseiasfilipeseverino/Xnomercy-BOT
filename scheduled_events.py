@@ -129,8 +129,29 @@ def build_embed(event, assignments, emojis=None):
         else:
             add_lista(embed, "Composi\u00e7\u00e3o", entradas, vazio="_Sem slots._")
 
+    # Imagem da composição (23/12/2026): vem do template, o Discord busca no site.
+    if event.get("imagem_url"):
+        embed.set_image(url=event["imagem_url"])
+
     embed.set_footer(text="ID: " + str(event["id"]) + " | XnoMercy Guild")
     return embed
+
+
+SITE_PADRAO = "https://xnomercy.com"
+
+
+async def anexar_imagem(event):
+    """Põe em event['imagem_url'] o endereço da imagem da composição, se houver.
+
+    Falha aqui nunca impede o evento de sair: sem imagem, o painel fica como era."""
+    try:
+        iid = await database.run_db(database.get_evento_imagem_id, event["id"])
+        if iid:
+            site = (await database.run_db(database.get_config, "site_url") or SITE_PADRAO).rstrip("/")
+            event["imagem_url"] = site + "/api/comp-imagem/" + str(int(iid))
+    except Exception as e:
+        print("[imagem do evento] " + str(event.get("id")) + ": " + repr(e), file=sys.stderr)
+    return event
 
 
 HORAS_PARA_ENCERRAR = 12   # evento aberto ha mais que isso depois do horario e' encerrado
@@ -450,6 +471,7 @@ class ScheduledEventsCog(commands.Cog):
                 return
 
             assignments = []
+            await anexar_imagem(event)
             embed = build_embed(event, assignments, self._emojis_armas())
 
             try:
@@ -513,7 +535,13 @@ class ScheduledEventsCog(commands.Cog):
             # tem como pingar ninguém — o allowed_mentions vai junto pra regra ser
             # a mesma em todo send de texto, e uma edição futura nesse texto não
             # reabrir a brecha sem querer.
-            await thread.send(INSTRUCTIONS, allowed_mentions=SEM_MENCOES)
+            # A imagem da composição vai junto, na mesma mensagem: é onde a pessoa
+            # escolhe o número da vaga.
+            if event.get("imagem_url"):
+                img = discord.Embed(color=cores.OURO).set_image(url=event["imagem_url"])
+                await thread.send(INSTRUCTIONS, embed=img, allowed_mentions=SEM_MENCOES)
+            else:
+                await thread.send(INSTRUCTIONS, allowed_mentions=SEM_MENCOES)
 
             # Salva IDs e atualiza status para "waiting"
             await database.run_db(database.update_scheduled_event_thread, event["id"], str(thread.id), str(msg.id))
@@ -815,6 +843,8 @@ class ScheduledEventsCog(commands.Cog):
         try:
             event       = await database.run_db(database.get_scheduled_event, event_id)
             assignments = await database.run_db(database.get_slot_assignments, event_id)
+            if event:
+                await anexar_imagem(event)
             embed       = build_embed(event, assignments, self._emojis_armas())
 
             if not event.get("message_id") or not event.get("channel_id"):

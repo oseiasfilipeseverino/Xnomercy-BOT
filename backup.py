@@ -51,6 +51,7 @@ TABELAS = [
     'regear_pedidos', 'regear_itens', 'regear_compra_marca',
     'regear_historico',   # criada pelo site (BUG-R5, revisão de dezembro)
     'registro_fila',
+    'evento_imagem',      # qual imagem de comp cada evento usa (site, 23/12/2026)
 ]
 
 # Fora de propósito. Preço, catálogo e receitas: o price_updater e o site baixam
@@ -60,6 +61,9 @@ TABELAS = [
 FORA = (
     'prices_cache', 'prices_scan', 'price_demand', 'items_catalog', 'item_recipes',
     'api_cache', 'rate_hits', 'pending_logs', 'vigia',
+    # Imagens das comps (PNG de centenas de KB cada): estourariam o limite do
+    # arquivo da cópia. Os originais ficam no PC do Oseias e dá pra subir de novo.
+    'comp_imagens',
 )
 
 # Hash de senha não vai pra arquivo postado no Discord, nem criptografado. Numa

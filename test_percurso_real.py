@@ -492,7 +492,7 @@ CAMPOS = (('tier', '8.0'), ('build (', 'Espada Larga, Escudo, Elmo, Peito, Bota'
           ('nome do evento', 'Ava de teste'), ('discord_id', BIA), ('valor', '1.000.000'), ('reparo', '0'),
           ('usuarios', f'<@{BIA}>'), ('usuario', '[NM] Bia'), ('nick', 'Bia'), ('item', 'T4_BAG'), ('titulo', 'Título de teste'),
           ('mensagem', 'Mensagem de teste {mention}'), ('motivo', 'motivo de teste'), ('data', f'{ONTEM:%d/%m}'),
-          ('dia', f'{ONTEM:%d/%m}'), ('confirmar', 'SIM'))
+          ('dia', f'{ONTEM:%d/%m}'), ('confirmar', 'SIM'), ('slot', '3'))
 
 
 def digitar(nome):
@@ -743,6 +743,14 @@ async def ticket_sem_canal():
     return antes, await abrir()
 
 
+slots_da_bia = []               # depois do /adicionar_no_ping, de reabrir e de apagar o evento
+escrever_no_topico = []         # o pedido que o bot faz ao Discord para escrever no tópico do evento
+
+
+def slots_dela():
+    return [n for n, in sql('SELECT slot_number FROM slot_assignments WHERE discord_id = %s', (BIA,))]
+
+
 async def percorrer():
     semear()                        # antes de carregar: em produção as tabelas já existem quando o bot liga
     for cog in principal.COGS:
@@ -765,9 +773,12 @@ async def percorrer():
 
     for th in list(bot.get_guild(GUILDA).threads):          # inscrição no tópico do evento
         for quem, texto in (('Bia', '1'), ('Duda', '1'), ('Duda', '2'), ('Bia', '-1'), ('Bia', '99'),
-                            ('Ana', f'-2 <@{PESSOAS["Duda"][0]}>'), ('Bia', 'oi')):
+                            ('Ana', f'-2 <@{PESSOAS["Duda"][0]}>'), ('Bia', 'oi'), ('Ana', '3'), ('Ana', '-3')):
             await falar(quem, texto, th.id)
+        escrever_no_topico.append(f'POST /channels/{th.id}/messages')
+        await comando('adicionar_no_ping', 'Ana', cid=th.id)    # a Bia, no slot 3, de onde a Ana acabou de sair
         await comando('conferencia', 'Ana', cid=th.id)
+    slots_da_bia.append(slots_dela())
 
     vistos.clear()                                          # quem não lidera, nos mesmos painéis e comandos
     for mid in [i for i, m in mensagens.items() if m['components'] and m['author']['bot']]:
@@ -788,6 +799,7 @@ async def percorrer():
     for estado in ('pending_reopen', 'pending_delete'):     # o que o site pede pelo banco
         sql("UPDATE scheduled_events SET status = %s WHERE title = 'CTA de teste'", (estado,))
         await tarefas_automaticas(estado)
+        slots_da_bia.append(slots_dela())
     for tipo, quem in (('member_join', 'Caio'), ('member_remove', 'Bia')):
         await passo(f'{tipo} [{quem}]', lambda: bot.dispatch(tipo, bot.get_guild(GUILDA).get_member(PESSOAS[quem][0])))
     await passo('reconexão', lambda: bot.dispatch('ready'), espera=20)
@@ -890,6 +902,14 @@ transf = [(quem, float(v)) for quem, t, v, _ in movs if t.startswith('transfer')
 checar(transf == [('[NM] Ana', -1000000.0), ('[NM] Bia', 1000000.0)], f'/transferir_saldo: saiu de uma e entrou na outra, uma vez ({transf})')
 pergunta = achar('/transferir_saldo valor=')[0]
 checar('Realizada' not in respostas(pergunta), 'e só depois do clique em "Transferir"')
+
+checar(slots_da_bia == [[3], [3], []], f'/adicionar_no_ping: a Bia entra no slot 3 e continua nele ao reabrir o evento ({slots_da_bia})')
+avisos = [ch['corpo'] for p in achar('/adicionar_no_ping') for ch in p['chamadas'] if ch['pedido'] in escrever_no_topico]
+checar(len(avisos) == 1 and f'<@{BIA}>' in avisos[0]['content'] and avisos[0]['allowed_mentions']['parse'] == []
+       and [str(u) for u in avisos[0]['allowed_mentions']['users']] == [BIA], f'e o tópico avisa só a Bia ({avisos})')
+sugeridos = [[c['name'] for c in ch['corpo']['data']['choices']] for p in achar('sugestões de slot em /adicionar_no_ping')
+             for ch in p['chamadas'] if ch['corpo'].get('type') == 8]
+checar(['3. DPS'] in sugeridos, f'a lista do comando mostra o slot livre ({sugeridos})')
 
 finais = collections.Counter(re.findall(r'Evento #(\d+) finalizado por', ' '.join(textos([ch['corpo'] for ch in chamadas]))))
 checar(finais and set(finais.values()) == {1}, f'clique duplo em Finalizar encerra o evento uma vez só ({dict(finais)})')

@@ -39,6 +39,7 @@ COMMAND_GROUPS = [
         ('/registrar', 'Registra manualmente o nick de outro membro'),
     ]),
     ('Puxadores de evento', 'events', [
+        ('/adicionar_no_ping', 'No tópico de um evento: coloca uma pessoa num slot livre'),
         ('/simular_evento', 'Simula a divisão do loot (sem depositar)'),
         ('/depositar_evento', 'Envia o loot para aprovação'),
         ('/atualizar_participacao', 'Define a % de participação de um player'),

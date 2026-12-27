@@ -16,8 +16,8 @@ from datetime import datetime, timezone, timedelta
 
 import database
 from discord_utils import (SEM_MENCOES, mencoes_do_ping, cortar, add_lista, sem_derrubar,
-                           so_para_quem_pediu, DM_FECHADA, LIM_TITULO, LIM_DESCRICAO, LIM_CAMPO)
-from permissions import can_manage_events
+                           so_para_quem_pediu, BANCO_FORA, DM_FECHADA, LIM_TITULO, LIM_DESCRICAO, LIM_CAMPO)
+from permissions import can_manage_events, SO_PUXADOR
 import config
 import emojis_armas
 
@@ -39,8 +39,8 @@ MAX_PINGS_POST = 1
 def nome_do_topico(titulo):
     return (titulo or "Evento")[:LIM_NOME_TOPICO - len(SUFIXO_TOPICO)] + SUFIXO_TOPICO
 
-# "-13 @Fulano" — só o negativo aceita alvo: tirar alguém do slot é ação de
-# organização, colocar alguém no lugar dela não (a pessoa é que escolhe o slot).
+# "-13 @Fulano" — digitando, só o negativo aceita alvo. Colocar outra pessoa é pelo
+# /adicionar_no_ping, que mostra os slots livres e avisa quem foi colocado.
 _SLOT_COM_ALVO = re.compile(r'\s*(-\d+)\s+<@!?(\d+)>\s*')
 
 INSTRUCTIONS = (
@@ -59,8 +59,35 @@ def parse_slots(slots_json):
         return []
 
 
+def nomes_dos_slots(event):
+    return [s.get("name") or f"Slot {i}" for i, s in enumerate(parse_slots(event["slots"]), 1)]
+
+
+def quando_entraram(inscritos):
+    """{slot: hora em que quem está nele entrou}. O banco guarda essa hora como texto."""
+    horas = {}
+    for a in inscritos:
+        try:
+            dt = datetime.fromisoformat(a["assigned_at"])
+        except (KeyError, TypeError, ValueError) as e:
+            print(f'[reopen] hora de entrada no slot {a.get("slot_number")}: {e!r}', file=sys.stderr)
+            continue
+        horas[a["slot_number"]] = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return horas
+
+
+def pode_organizar(event, autor):
+    """Quem coloca e tira os outros: quem criou o evento ou quem gere eventos.
+
+    O site grava em created_by o nome de usuário do Discord, que é único. Com o
+    apelido (display_name), bastava trocar o seu pelo nome de quem criou o evento
+    pra tirar qualquer um (SEG-12, revisão de dezembro)."""
+    return (str(event.get("created_by", "")) == autor.name
+            or (hasattr(autor, "roles") and can_manage_events(autor)))
+
+
 def build_embed(event, assignments, emojis=None):
-    slots      = parse_slots(event["slots"])
+    slots      = nomes_dos_slots(event)
     assign_map = {a["slot_number"]: a["username"] for a in assignments}
     filled     = len(assign_map)
     total      = len(slots)
@@ -102,10 +129,9 @@ def build_embed(event, assignments, emojis=None):
     if slots:
         id_map = {a["slot_number"]: a["discord_id"] for a in assignments}
         entradas = []
-        for i, slot in enumerate(slots, 1):
+        for i, slot_name in enumerate(slots, 1):
             player     = assign_map.get(i)
             discord_id = id_map.get(i)
-            slot_name  = (slot.get("name") or "Slot " + str(i))
             if emojis:
                 slot_name = emojis_armas.com_emoji(slot_name, emojis)
             status = "<@" + str(discord_id) + ">" if (player and discord_id) else "`Vazio`"
@@ -226,12 +252,11 @@ class ScheduledEventsCog(commands.Cog):
             print("[conferencia] ERRO DB: " + repr(db_err), file=sys.stderr)
             await so_para_quem_pediu(interaction, '⚠️ Falha ao consultar o banco. Tente de novo em instantes.')
             return
-        slots       = parse_slots(event['slots'])
+        slots       = nomes_dos_slots(event)
         por_slot    = {a['slot_number']: a for a in assignments}
 
         fechados, vazios = [], []
-        for i, slot in enumerate(slots, 1):
-            nome_slot = slot.get('name') or ('Slot ' + str(i))
+        for i, nome_slot in enumerate(slots, 1):
             a = por_slot.get(i)
             if a:
                 fechados.append('**' + str(i) + '.** ' + nome_slot
@@ -261,6 +286,98 @@ class ScheduledEventsCog(commands.Cog):
         # Menções dentro de embed não pingam ninguém (o Discord só notifica pelo
         # `content`), então a conferência pública não vira spam de ping.
         await interaction.followup.send(embed=embed, ephemeral=not publico)
+
+    # ── Colocar outra pessoa num slot ─────────────────────────────────────────
+    async def _slot_autocomplete(self, interaction: discord.Interaction, current: str):
+        """Os slots livres do evento deste tópico, achados pelo número ou pelo nome."""
+        try:
+            event = await database.run_db(
+                database.get_scheduled_event_by_thread, str(interaction.channel_id))
+            if not event:
+                return []
+            ocupados = {a["slot_number"] for a in
+                        await database.run_db(database.get_slot_assignments, event["id"])}
+        except Exception as e:
+            print(f'[adicionar_no_ping] sugestoes: {e!r}', file=sys.stderr)
+            return []
+        procura, livres = emojis_armas.chave(current), []
+        for i, nome in enumerate(nomes_dos_slots(event), 1):
+            rotulo = f'{i}. {nome}'
+            if i not in ocupados and procura in emojis_armas.chave(rotulo):
+                livres.append(app_commands.Choice(name=cortar(rotulo, 100), value=str(i)))
+        return livres[:25]      # 25 sugestões de 100 letras: limites do Discord
+
+    @app_commands.command(
+        name='adicionar_no_ping',
+        description='Coloca uma pessoa num slot do evento deste tópico.')
+    @app_commands.describe(
+        usuario='Quem vai entrar no evento',
+        slot='Escolha um slot livre da lista ou digite o número')
+    @app_commands.autocomplete(slot=_slot_autocomplete)
+    async def adicionar_no_ping(self, interaction: discord.Interaction, usuario: discord.Member, slot: str):
+        if not isinstance(interaction.channel, discord.Thread):
+            await interaction.response.send_message(
+                '❌ Use este comando dentro do tópico do evento.', ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        texto = await self._colocar_no_slot(interaction.channel, interaction.user, usuario, slot)
+        await interaction.followup.send(texto, ephemeral=True, allowed_mentions=SEM_MENCOES)
+
+    async def _colocar_no_slot(self, topico, quem, pessoa, slot):
+        """Põe `pessoa` no slot, a pedido de `quem`. Devolve o que `quem` vai ler."""
+        try:
+            event = await database.run_db(database.get_scheduled_event_by_thread, str(topico.id))
+            if not event:
+                encerrado = await database.run_db(
+                    database.get_scheduled_event_by_thread_any_status, str(topico.id))
+                return ('🔒 As inscrições deste evento já foram encerradas.' if encerrado else
+                        '❌ Este tópico não é de nenhum evento. '
+                        'Use o comando no tópico criado junto com o evento.')
+        except Exception as e:
+            print(f'[adicionar_no_ping] ERRO DB: {e!r}', file=sys.stderr)
+            return BANCO_FORA
+
+        if not pode_organizar(event, quem):
+            return SO_PUXADOR
+        if pessoa.bot:
+            return '❌ Bot não entra em evento. Escolha uma pessoa.'
+        nomes = nomes_dos_slots(event)
+        num   = int(slot) if slot.strip().isdecimal() else 0
+        if not 1 <= num <= len(nomes):
+            return f'❌ Slot inválido. Escolha um da lista ou digite um número de 1 a {len(nomes)}.'
+
+        result = await database.run_db(
+            database.assign_slot, event["id"], num, str(pessoa.id), pessoa.display_name)
+        if result == "has_slot":
+            try:
+                atual = await database.run_db(database.get_player_slot, event["id"], str(pessoa.id))
+            except Exception as e:
+                print(f'[adicionar_no_ping] get_player_slot: {e!r}', file=sys.stderr)
+                atual = None
+            if atual is None:
+                return (f'❌ **{pessoa.display_name}** já está em outro slot deste evento. '
+                        'Veja qual na lista do evento.')
+            return (f'❌ **{pessoa.display_name}** já está no slot **{atual}**. Para trocar, digite '
+                    f'`-{atual}` aqui no tópico e use o comando de novo.')
+        if result == "already_taken":
+            return f'❌ O slot **{num}** já está ocupado. Escolha outro da lista.'
+        if result != "ok":
+            return '❌ Não consegui registrar agora (falha no banco). Tente de novo em instantes.'
+
+        print(f'[slots] {pessoa.display_name} ({pessoa.id}) no slot {num} do evento {event["id"]}, '
+              f'por {quem.display_name} ({quem.id})')
+        await self._update_embed(event["id"])
+        try:
+            # Mensagem nova no tópico, e não a resposta do comando: é ela que avisa a pessoa.
+            await topico.send(
+                f'📌 <@{pessoa.id}> agora está no slot **{num}** ({nomes[num - 1]}). '
+                f'Quem colocou foi **{quem.display_name}**. Para sair, digite `-{num}`.',
+                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[pessoa]))
+        except Exception as e:
+            print(f'[adicionar_no_ping] aviso no topico: {e!r}', file=sys.stderr)
+            return (f'✅ **{pessoa.display_name}** entrou no slot **{num}**, mas não consegui avisar '
+                    'no tópico. Avise a pessoa.')
+        return f'✅ **{pessoa.display_name}** entrou no slot **{num}** ({nomes[num - 1]}).'
 
     # ── Task: posta eventos pendentes ─────────────────────────────────────────
     @tasks.loop(seconds=10)
@@ -395,7 +512,7 @@ class ScheduledEventsCog(commands.Cog):
         # quem entrou, saiu e voltou no histórico gera dois assign, mas ocupa um
         # slot só — somar daria "2 inscrições recuperadas" pra uma pessoa.
         try:
-            antes = len(await database.run_db(database.get_slot_assignments, event_id))
+            inscritos = await database.run_db(database.get_slot_assignments, event_id)
         except Exception as e:
             # Sem conseguir ler quem está inscrito, a releitura não tem base.
             # Volta pra fila: a próxima volta tenta de novo, em vez de o evento
@@ -403,6 +520,7 @@ class ScheduledEventsCog(commands.Cog):
             print("[reopen] Evento " + str(event_id) + " sem ler as inscricoes: " + repr(e), file=sys.stderr)
             await database.run_db(database.set_event_status, event_id, "pending_reopen")
             return
+        antes, entrou = len(inscritos), quando_entraram(inscritos)
 
         try:
             # oldest_first pra reaplicar entrada/saída na ordem em que aconteceram.
@@ -428,6 +546,11 @@ class ScheduledEventsCog(commands.Cog):
                 if num > 0:
                     await database.run_db(database.assign_slot, event_id, num,
                                           str(msg.author.id), msg.author.display_name)
+                elif abs_num in entrou and msg.created_at < entrou[abs_num]:
+                    # Saída mais velha que a entrada de quem está no slot: é de outra
+                    # pessoa, ou de antes de ela voltar. Quem entrou pelo
+                    # /adicionar_no_ping não tem número no tópico para ser recolocado.
+                    continue
                 else:
                     await self._reaplicar_saida(event, abs_num, msg.author, alvo_mencionado)
         except Exception as e:
@@ -564,8 +687,7 @@ class ScheduledEventsCog(commands.Cog):
         antigo dele (revisão de 29/10, B-20)."""
         event_id = event["id"]
         try:
-            organiza = (str(event.get("created_by", "")) == autor.name
-                        or (hasattr(autor, "roles") and can_manage_events(autor)))
+            organiza = pode_organizar(event, autor)
         except Exception as e:
             print("[reopen] permissao de " + str(autor.id) + ": " + repr(e), file=sys.stderr)
             organiza = False
@@ -639,11 +761,7 @@ class ScheduledEventsCog(commands.Cog):
     async def _sair_do_slot(self, message, event, abs_num, discord_id,
                             alvo_mencionado):
         """Tira alguem do slot. True se o embed precisa ser atualizado."""
-        # O site grava em created_by o nome de usuário do Discord, que é único. Com o
-        # apelido (display_name), bastava trocar o seu pelo nome de quem criou o
-        # evento pra tirar qualquer um (SEG-12, revisão de dezembro).
-        organiza = (str(event.get("created_by", "")) == message.author.name
-                    or can_manage_events(message.author))
+        organiza = pode_organizar(event, message.author)
 
         if alvo_mencionado and not organiza:
             await self._responder_e_limpar(

@@ -41,7 +41,7 @@ codigo = ("import database\n"
           "database.init_db()\n"          # a segunda vez, como em todo restart
           "r = database.get_ticket_message('recrutamento'); s = database.get_ticket_message('recrutamento_2')\n"
           "print('editada mantida' if r and r['message'] == 'EDITADA' else 'editada nao criado')\n"
-          "print('segunda criada' if s and 'BEM-VINDO' in s['title'] and 'transportes' in s['message'] else 'segunda nao criado')\n"
+          "print('segunda criada' if s and 'BEM-VINDO' in s['title'] and '**CTAs** e **transportes** são **obrigatórios**' in s['message'] else 'segunda nao criado')\n"
           "c = database.get_connection(); k = c.cursor()\n"
           "k.execute(\"select count(*) from pg_indexes where indexname in "
           "('idx_sched_thread','idx_slot_event','idx_tx_discord','idx_perm_name','tickets_um_aberto_v2')\")\n"

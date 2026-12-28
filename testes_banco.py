@@ -34,7 +34,9 @@ COM_BANCO = ['test_restaurar_real.py', 'test_ticket_regear_real.py', 'test_regea
              'test_regear_parados_real.py', 'test_regear_marcas_real.py', 'test_vinculo_real.py',
              'test_saldo_inteiro_real.py', 'test_extrato_dia_real.py', 'test_permissoes_padrao_real.py',
              'test_pool_real.py', 'test_transferir_real.py', 'test_busca_item_real.py',
-             'test_recusa_volta_real.py', 'test_percurso_real.py']
+             'test_recusa_volta_real.py', 'test_percurso_real.py', 'test_evento_meio_real.py',
+             'test_energia_cobranca_real.py', 'test_recusa_split_real.py', 'test_editar_evento_real.py',
+             'test_chamada_real.py', 'test_regear_aprovar_site_real.py']
 # Tabelas do bot, e as duas do site que o backup do bot também lê.
 INICIO = """
 import database, price_updater

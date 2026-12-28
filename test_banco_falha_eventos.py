@@ -175,12 +175,13 @@ def unassign_slot(ev, slot, did):
 
 
 reais = {n: getattr(database, n) for n in ('assign_slot', 'unassign_slot', 'get_slot_owner',
-                                           'get_slot_assignments', 'set_event_status')}
+                                           'get_slot_assignments', 'reivindicar_evento', 'get_scheduled_event', 'ultima_renumeracao')}
 database.assign_slot, database.unassign_slot = assign_slot, unassign_slot
 database.get_slot_owner = lambda ev, slot: ocupados.get(slot)
 database.get_slot_assignments = lambda ev: [{'slot_number': s, 'discord_id': d} for s, d in ocupados.items()]
 status = []
-database.set_event_status = lambda ev, s: status.append(s)
+database.reivindicar_evento = lambda ev, de, para: not status.append(para)
+database.get_scheduled_event, database.ultima_renumeracao = lambda ev: evento, lambda ev: None
 se.can_manage_events = lambda m: m.display_name == 'Staff'
 
 
@@ -201,7 +202,7 @@ ocupados.update({7: '444'})    # estado real antes de reabrir: Fulano e Beltrano
 
 
 class Topico:
-    def history(self, limit=1000, oldest_first=True):
+    def history(self, limit=1000, oldest_first=True, after=None):
         async def gen():
             for a, t in historico:
                 yield types.SimpleNamespace(author=a, content=t)

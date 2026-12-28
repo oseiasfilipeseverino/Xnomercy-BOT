@@ -784,8 +784,12 @@ dig = dict(item, itens_json=json.dumps([{'slot': 'livre', 'item_id': '', 'nome':
 checar(R.texto_digitado(dig) == 'Martelo / Elmo' and R.texto_digitado(item) == '', 'separa build digitada da do site')
 r = R.conferir_um(dig, mortes, 'ok', set(), agora, arma='2H_HAMMER')
 checar(r[0] == 'conferido' and r[1]['EventId'] == 10, 'digitada confere pela arma escrita, igual à do site')
-checar(R.trocar_aviso(R.NAO_CONFERIDO + '\nbuild digitada', R.NAO_CONFERIDO, R.CONFERIDO)
-       == R.CONFERIDO + '\nbuild digitada', 'troca o aviso de não conferido e mantém os outros')
+for dizia in (R.NAO_CONFERIDO, R.SEM_REGISTRO, R.NAO_ACHOU_API):
+    checar(R.trocar_aviso(dizia + '\nbuild digitada', R.CONFERIDO) == R.CONFERIDO + '\nbuild digitada',
+           f'troca "{dizia[:24]}…" por conferido e mantém os outros avisos')
+r = R.conferir_um(item, [], 'sem_vinculo', set(), agora)
+checar(r == ('aguardando', R.RETENTAR_SEM_VINCULO, R.SEM_REGISTRO, 0) and '/albion_register' in R.SEM_REGISTRO
+       and '/registrar' in R.SEM_REGISTRO, f'sem registro: diz por quê, e como resolver ({r})')
 
 
 async def laco():

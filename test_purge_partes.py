@@ -36,12 +36,15 @@ import database
 PROIBIDO = discord.Forbidden(types.SimpleNamespace(status=403, reason='Forbidden'), 'sem permissão')
 MEMBRO, AMIGO = types.SimpleNamespace(name='Membro'), types.SimpleNamespace(name='Amigo')
 config, canais, zerados = {}, {}, []
-RESPOSTAS = {'purge_strike_add': ap.STRIKES_TO_PURGE, 'vincular_quem_falta': 0}
+RESPOSTAS = {'purge_strike_add': ap.STRIKES_TO_PURGE, 'vincular_quem_falta': 0, 'personagens_vinculados': {}}
 
 
 async def run_db(fn, *a, **k):
     if fn.__name__ == 'get_config':
         return config.get(a[0])
+    if fn.__name__ == 'set_config':
+        config[a[0]] = a[1]
+        return None
     if fn.__name__ == 'purge_strike_clear':
         zerados.append(a[0])
         return None
@@ -74,6 +77,8 @@ class Pessoa:
         self.roles.remove(role)
 
     async def add_roles(self, role, reason=None):
+        if 'por' in self.erro:
+            raise self.erro['por']
         self.roles.append(role)
 
     async def edit(self, nick=None, reason=None):
@@ -92,41 +97,48 @@ def rodar(coro):
 
 cog = ap.AutoPurgeCog.__new__(ap.AutoPurgeCog)
 guild = types.SimpleNamespace(get_channel=lambda i: canais.get(i), roles=[MEMBRO, AMIGO], members=[])
-PARTES = ('_um_ciclo', '_ler_lista', '_cargos', '_gravar_vinculos', '_conferir_apelidos', '_tirar_quem_reapareceu', '_quem_sai',
-          '_avisar_apelidos', '_confirmacao_vale', '_rebaixar', '_anunciar_saidas')
+PARTES = ('_um_ciclo', '_ler_lista', '_cargos', '_gravar_vinculos', '_conferir_apelidos', '_confirmar_ausentes',
+          '_tirar_quem_reapareceu', '_quem_sai', '_confirmacao_vale', '_rebaixar', '_anunciar_saidas',
+          '_canal_do_recrutamento', '_ultimo_resumo', '_avisar_quem_falta')
 faltam = [p for p in PARTES if not hasattr(cog, p)]
 checar(not faltam, f'o ciclo está dividido ({faltam})')
 
 if not faltam:
     print('\n-- rebaixar uma pessoa')
     p = Pessoa(1, '[NM] Fulano 🏹')
-    ok, log = rodar(cog._rebaixar(p, ['Fulano 🏹', 'Fulano'], MEMBRO, AMIGO))
-    checar(ok and p.roles == [AMIGO] and p.nick == '[AMG] Fulano', f'troca o cargo e o apelido, sem o emoji ({p.nick})')
+    erro, log = rodar(cog._rebaixar(p, ['Fulano 🏹', 'Fulano'], MEMBRO, AMIGO))
+    checar(erro == '' and p.roles == [AMIGO] and p.nick == '[AMG] Fulano', f'troca o cargo e o apelido, sem o emoji ({p.nick})')
+    checar(zerados == ['1'], f'e zera as faltas: se voltar para a guild, não cai na primeira (V3-14) ({zerados})')
     p = Pessoa(1, '[NM] Dono', {'apelido': PROIBIDO})
-    ok, log = rodar(cog._rebaixar(p, ['Dono'], MEMBRO, AMIGO))
-    checar(ok and p.roles == [AMIGO], 'sem poder mudar o apelido (dono do servidor), o cargo muda mesmo assim')
-    p = Pessoa(1, '[NM] Chefe', {'tirar': PROIBIDO})
-    ok, log = rodar(cog._rebaixar(p, ['Chefe'], MEMBRO, AMIGO))
-    checar(not ok and p.roles == [MEMBRO] and 'Sem permissao' in log, f'sem permissão: nada muda e o log diz ({log.strip()})')
+    erro, log = rodar(cog._rebaixar(p, ['Dono'], MEMBRO, AMIGO))
+    checar(erro == '' and p.roles == [AMIGO] and not log.count('Forbidden'),
+           'sem poder mudar o apelido (dono do servidor), o cargo muda mesmo assim')
+    p = Pessoa(1, '[NM] Queda', {'apelido': RuntimeError('caiu')})
+    erro, log = rodar(cog._rebaixar(p, ['Queda'], MEMBRO, AMIGO))
+    checar(erro == '' and p.roles == [AMIGO] and 'caiu' in log, f'apelido que falha por outro motivo aparece no log ({log.strip()})')
+    zerados.clear()
+    p = Pessoa(1, '[NM] Chefe', {'por': PROIBIDO})
+    erro, log = rodar(cog._rebaixar(p, ['Chefe'], MEMBRO, AMIGO))
+    checar('acima' in erro and p.roles == [MEMBRO] and 'Sem permissao' in log, f'sem permissão: nada muda, e diz o que fazer ({erro})')
+    # Falhar no meio deixava a pessoa sem cargo nenhum, e as voltas seguintes não consertavam (V3-15).
     p = Pessoa(1, '[NM] Azar', {'tirar': RuntimeError('caiu')})
-    ok, log = rodar(cog._rebaixar(p, ['Azar'], MEMBRO, AMIGO))
-    checar(not ok and 'caiu' in log, f'outro erro: idem ({log.strip()})')
+    erro, log = rodar(cog._rebaixar(p, ['Azar'], MEMBRO, AMIGO))
+    checar(erro and 'caiu' in log and MEMBRO in p.roles, f'falha no meio: continua com o Membro, e a volta seguinte tenta de novo ({erro})')
+    checar(zerados == [], 'e as faltas ficam')
+    p.erro = {}
+    erro, log = rodar(cog._rebaixar(p, ['Azar'], MEMBRO, AMIGO))
+    checar(erro == '' and MEMBRO not in p.roles and AMIGO in p.roles, 'na volta seguinte, sai')
+    zerados.clear()
 
-    print('\n-- avisos no canal de logs')
+    print('\n-- o que vai no resumo (o resto está em test_quem_falta_ligar.py)')
     config['channel_logs'] = '5'
-    canais[5] = Canal()
-    pessoa = Pessoa(7, '[NM] Nome 🏹')
-    rodar(cog._avisar_apelidos(guild, [(pessoa, 'Nome 🏹')], [(Pessoa(8, 'x'), 'Tempesta', 'Tmpasta')]))
-    textos = [t for t, _, _ in canais[5].recebeu]
-    checar(len(textos) == 2 and '<@7>' in textos[0] and '**Tempesta**' in textos[1] and '**Tmpasta**' in textos[1],
-           f'um aviso para cada caso ({len(textos)})')
-    checar(all(m.everyone is False and m.users is False for _, _, m in canais[5].recebeu), 'e nenhum pinga ninguém')
-    rodar(cog._avisar_apelidos(guild, [], []))
-    checar(len(canais[5].recebeu) == 2, 'sem caso, sem aviso')
-    # Este aviso falhava calado: os outros três escreviam no log, este não.
-    canais[5] = Canal(erro=RuntimeError('canal sumiu'))
-    _, log = rodar(cog._avisar_apelidos(guild, [(pessoa, 'Nome 🏹')], []))
-    checar('canal sumiu' in log, f'se o aviso não sai, o log diz por quê ({log.strip().splitlines()[-1:]})')
+    pessoa, outra = Pessoa(7, '[NM] Nome 🏹'), Pessoa(8, '[NM] Tempesta')
+    resumo = ap.quem_falta_ligar([pessoa, outra], MEMBRO, {'tmpasta': 'Tmpasta'}, {}, [(pessoa, 'Nome 🏹')],
+                                 [(outra, 'Tempesta', 'Tmpasta')])
+    texto, chaves = ap._texto_do_resumo(resumo, set())
+    checar(len(resumo) == 1 and '<@7>' in texto and '**Tempesta**' in texto and '**Tmpasta**' in texto and len(chaves) == 2,
+           f'os dois problemas de apelido, cada um uma vez só ({len(resumo)} seção, {len(chaves)} casos)')
+    checar(ap.quem_falta_ligar([], MEMBRO, {}, {}) == [], 'sem caso, sem resumo')
 
     print('\n-- quem reaparece na 2a busca')
     canais[5] = Canal()
@@ -168,6 +180,10 @@ if not faltam:
         _, log = rodar(cog._um_ciclo())
         # O ciclo antigo escrevia "Todos ok" logo depois de não conseguir tirar o cargo.
         checar(disse in log and 'Todos ok' not in log, f'saiu da guild: o log diz "{disse}", e não "Todos ok" ({log.strip()[-90:]!r})')
+        avisou = [e.description for _, e, _ in canais[5].recebeu if e and '<@99>' in (e.description or '')]
+        checar(bool(avisou) is bool(erro), f'e quem não perdeu o cargo por falha vai para o resumo ({len(avisou)})')
+        config.pop(ap.FALTA_LIGAR, None)
+        canais[5] = Canal()
     guild.members = ficam
     _, log = rodar(cog._um_ciclo())
     checar('Todos ok (12 com [NM] checados)' in log, f'ninguém saiu: aí sim, "Todos ok" ({log.strip()[-60:]!r})')

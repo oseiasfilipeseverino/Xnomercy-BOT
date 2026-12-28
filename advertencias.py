@@ -19,7 +19,8 @@ apelido. Nick sem vínculo: o comando pergunta quem é antes de mandar a DM; pel
 fila não tem quem responda, então a DM não sai e o resumo diz de quem foi.
 
 Fila (advertencia_fila): o mesmo envio pedido de fora do Discord — o Oseias pede
-pro Claude, que grava a linha com advertencia_fila.py (no container do bot). A cada 30s o
+pro Claude, que grava a linha com advertencia_fila.py (no container do bot) — e o que a
+liderança confirma numa chamada de CTA (chamada.py), já com a pessoa de cada nick. A cada 30s o
 bot tira da fila ANTES de enviar e grava o resumo de volta na linha, pra quem pediu
 conferir. Se o bot reiniciar no meio, o pedido é retomado 10 min depois, só com quem
 faltava: ninguém ganha falta nem DM em dobro.
@@ -27,6 +28,7 @@ faltava: ninguém ganha falta nem DM em dobro.
 import asyncio
 import difflib
 import functools
+import json
 import re
 import sys
 
@@ -224,7 +226,13 @@ def _criar_fila(c):
         id SERIAL PRIMARY KEY, nicks TEXT NOT NULL, motivo TEXT DEFAULT '',
         autor TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pendente',
         resumo TEXT DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-        done_at TIMESTAMP)''')
+        done_at TIMESTAMP, donos TEXT DEFAULT '')''')
+
+
+def por_na_fila(c, donos, motivo, autor):
+    """Pede as advertências na transação de quem chamou. donos: {nick: id no Discord, ou ''}."""
+    c.execute('INSERT INTO advertencia_fila (nicks, motivo, autor, donos) VALUES (%s,%s,%s,%s)',
+              (', '.join(donos), motivo, autor, json.dumps(donos, ensure_ascii=False)))
 
 
 def _criar_tabelas():
@@ -236,14 +244,15 @@ def _criar_tabelas():
         c = conn.cursor()
         _criar_tabela(c)
         _criar_fila(c)
+        c.execute("ALTER TABLE advertencia_fila ADD COLUMN IF NOT EXISTS donos TEXT DEFAULT ''")
         conn.commit()
     finally:
         database.release(conn)
 
 
 def _tirar_da_fila():
-    """(id, nicks, motivo, autor, já gravados) do pedido mais antigo, marcado 'enviando'.
-    None se a fila está vazia.
+    """(id, {nick: id no Discord ou ''}, motivo, autor, já gravados) do pedido mais antigo,
+    marcado 'enviando'. None se a fila está vazia. O id só vem na chamada de CTA.
 
     Pega também o que ficou em 'enviando' porque o bot reiniciou no meio (BUG-E6). Só
     10 min depois de começar: no deploy o bot antigo fica uns segundos no ar e pode
@@ -255,7 +264,7 @@ def _tirar_da_fila():
         c = conn.cursor()
         _criar_tabela(c)
         _criar_fila(c)
-        c.execute('''SELECT id, nicks, motivo, COALESCE(NULLIF(autor, ''), 'fila'), status FROM advertencia_fila
+        c.execute('''SELECT id, nicks, motivo, COALESCE(NULLIF(autor, ''), 'fila'), status, donos FROM advertencia_fila
                      WHERE status='pendente'
                         OR (status='enviando' AND created_at > NOW() - INTERVAL '1 day'
                             AND COALESCE(done_at, created_at) < NOW() - INTERVAL '10 minutes')
@@ -263,15 +272,16 @@ def _tirar_da_fila():
         row = c.fetchone()
         ja = []
         if row:
+            nicks = json.loads(row[5]) if row[5] else dict.fromkeys(separar_nicks(row[1]), '')
             c.execute("UPDATE advertencia_fila SET status='enviando', done_at=NOW() WHERE id=%s", (row[0],))
             if row[4] == 'enviando':
                 c.execute('''SELECT player FROM advertencias WHERE motivo=%s AND autor=%s AND created_at >=
                                (SELECT created_at FROM advertencia_fila WHERE id=%s) ORDER BY id''',
                           (row[2], row[3], row[0]))
-                do_pedido = {n.lower() for n in separar_nicks(row[1])}
+                do_pedido = {n.lower() for n in nicks}
                 ja = [p for (p,) in c.fetchall() if p.lower() in do_pedido]
         conn.commit()
-        return (*row[:4], ja) if row else None
+        return (row[0], nicks, *row[2:4], ja) if row else None
     finally:
         database.release(conn)
 
@@ -351,12 +361,18 @@ class QuemEView(LoggedView):
 class AdvertenciasCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self._tabelas_ok = False
+
+    async def _garantir_tabelas(self):
+        if not self._tabelas_ok:
+            await database.run_db(_criar_tabelas)
+            self._tabelas_ok = True
 
     async def cog_load(self):
         try:
-            await database.run_db(_criar_tabelas)
+            await self._garantir_tabelas()
         except Exception as e:
-            # Banco fora ao ligar: cada função cria a sua tabela quando roda.
+            # Banco fora ao ligar: a fila tenta de novo na volta dela.
             print(f'[advertencia] tabelas não criadas ao ligar: {e!r}', file=sys.stderr)
         self.checar_fila.start()
 
@@ -366,6 +382,7 @@ class AdvertenciasCog(commands.Cog):
     @tasks.loop(seconds=30)
     async def checar_fila(self):
         try:
+            await self._garantir_tabelas()
             pedido = await database.run_db(_tirar_da_fila)
         except Exception as e:
             print(f'[advertencia] fila: {e!r}', file=sys.stderr)
@@ -380,7 +397,7 @@ class AdvertenciasCog(commands.Cog):
                                   'e peça de novo.')
             return
         gravados = {p.lower() for p in ja}
-        lista = [n for n in separar_nicks(nicks) if n.lower() not in gravados]
+        lista = [n for n in nicks if n.lower() not in gravados]
         # Erro solto aqui pararia o tasks.loop de vez — a fila nunca mais andaria.
         try:
             partes = []
@@ -389,7 +406,7 @@ class AdvertenciasCog(commands.Cog):
                               f'repeti: {", ".join(ja)}. Confira se a DM de **{ja[-1]}** chegou.')
                 await log_channel(guild, _cortar(partes[0]))
             if lista:
-                resumo, duvidas, _ = await self.aplicar(guild, lista, motivo, autor)
+                resumo, duvidas, _ = await self.aplicar(guild, lista, motivo, autor, nicks)
                 partes.append(resumo)
                 if duvidas:
                     partes.append('Para a DM sair: tire a falta com `/advertencia_remover` e dê de novo '
@@ -408,17 +425,19 @@ class AdvertenciasCog(commands.Cog):
     async def _antes_da_fila(self):
         await self.bot.wait_until_ready()
 
-    async def aplicar(self, guild, lista, motivo, autor):
-        """Grava uma falta por nick e manda a DM a quem o registro diz que é. Devolve
-        (resumo, dúvidas, vínculos); o resumo também vai pro canal de logs, e dúvidas é
-        [(nick, candidatos)] de quem ficou sem DM."""
+    async def aplicar(self, guild, lista, motivo, autor, donos=None):
+        """Grava uma falta por nick e manda a DM a quem o registro diz que é, ou a quem veio
+        em `donos` ({nick: id no Discord}). Devolve (resumo, dúvidas, vínculos); o resumo
+        também vai pro canal de logs, e dúvidas é [(nick, candidatos)] de quem ficou sem DM."""
         # Antes de gravar: sem saber quem é quem, nada é gravado nem enviado.
         vinculos = await database.run_db(database.personagens_vinculados)
         membros = guild.members if guild else []
         enviados, sem_dm, nao_achados, no_limite, erros = [], [], [], [], []
         duvidas, sem_vinculo = [], []
         for i, nick in enumerate(lista):
-            membro, candidatos = achar_membro(membros, nick, vinculos)
+            dono = (donos or {}).get(nick)
+            membro, candidatos = ((discord.utils.get(membros, id=int(dono)), []) if dono
+                                  else achar_membro(membros, nick, vinculos))
             try:
                 total = await database.run_db(_registrar, nick, str(membro.id) if membro else '',
                                               motivo, autor)

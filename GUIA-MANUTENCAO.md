@@ -1,6 +1,6 @@
 # Guia de manutenção — XnoMercy
 
-Atualizado em 22/12/2026. Comandos para o Git Bash do Windows.
+Atualizado em 28/12/2026. Comandos para o Git Bash do Windows.
 
 **Algo quebrou agora?** Vá direto ao roteiro:
 
@@ -153,6 +153,7 @@ O app procura versão nova quando abre e de hora em hora. Ele baixa em segundo p
 
 **Advertências**
 
+- **Chamada do CTA:** na hora do evento o bot chama quem criou, no tópico, com o botão "Fazer chamada" (`/chamada` faz o mesmo). A lista vai para o canal de logs e **nada é gravado** até um Líder ou Vice conferir as faltas e confirmar.
 - `/advertencia` grava a falta e manda DM só para os nicks informados. `/advertencias` mostra a contagem.
 - Cada uma vale 30 dias, contados do dia em que foi dada. Com 3 dentro desse prazo, a resposta mostra ⛔. O bot **não expulsa ninguém**: isso é com a liderança.
 - **Leia a resposta do comando.** A falta é gravada sempre, mas a DM pode não sair:
@@ -170,7 +171,7 @@ A cada 6 horas o bot compara quem tem `[NM]` no apelido com a lista da guild no 
 
 ## O teste do GitHub ficou vermelho
 
-A cada push para o `main`, o GitHub roda as duas baterias de teste (CI). Com o "Wait for CI" ligado no Railway, o deploy espera o resultado e **não sai** se algo falhar. O que está no ar continua no ar.
+A cada push para o `main`, o GitHub roda as duas baterias de teste (CI). Os dois serviços estão com o "Wait for CI" ligado no Railway: o deploy espera o resultado e **não sai** se algo falhar. O que está no ar continua no ar.
 
 1. Veja o que falhou, dentro da pasta do projeto:
 
@@ -236,7 +237,7 @@ Se algum cargo de fora da staff enxergar o canal, a cópia **não sai**: o bot a
 6. Confira se o "saldo total conferido" faz sentido e suba o site e o bot.
 7. Crie de novo as senhas em `/gestao/usuarios`: logins de usuário e senha voltam bloqueados.
 
-Preços e catálogo não estão na cópia, o sistema baixa de novo. Mensagem em massa na fila é apagada e evento que esperava ação do bot vira "finalizado": o script lista esses eventos, recrie os que ainda valerem.
+Preços e catálogo não estão na cópia, o sistema baixa de novo. As imagens das composições também não: suba de novo no site as que ainda usar. Mensagem em massa na fila é apagada e evento que esperava ação do bot vira "finalizado": o script lista esses eventos, recrie os que ainda valerem.
 
 Depois de restaurar, **não apague o banco antigo** até conferir tudo.
 

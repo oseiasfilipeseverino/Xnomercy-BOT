@@ -188,6 +188,28 @@ checar(len(canal.enviados) == 1 and '**54**' in campos.get('Eventos', '')
        and config['weekly_report_last_sent'] == '2026-12-20',
        f'na volta seguinte, com o banco de pé, sai inteiro ({len(canal.enviados)} enviado(s))')
 
+print('\n-- o bot estava fora no domingo à noite (V3-12)')
+
+
+def em(*quando):
+    """Uma volta no horário dado (UTC). Devolve quantos relatórios saíram nela."""
+    class Quando(datetime.datetime):
+        @classmethod
+        def utcnow(cls):
+            return cls(*quando)
+    wr.datetime = types.SimpleNamespace(datetime=Quando, timedelta=datetime.timedelta)
+    antes = len(canal.enviados)
+    uma_volta()
+    return len(canal.enviados) - antes
+
+
+ultimo = lambda: config['weekly_report_last_sent']
+checar(em(2026, 12, 27, 22) == 0, 'domingo às 19h: ainda não')
+checar(em(2026, 12, 28, 11) == 1 and ultimo() == '2026-12-27', f'segunda às 8h: manda o de domingo ({ultimo()})')
+checar(em(2026, 12, 28, 12) == 0, 'e uma vez só')
+checar(em(2027, 1, 3, 23) == 1 and ultimo() == '2027-01-03', f'no domingo seguinte, sai às 20h como sempre ({ultimo()})')
+checar(em(2027, 1, 13, 12) == 0 and ultimo() == '2027-01-03', 'quarta-feira: velho demais, espera o próximo domingo')
+
 wr.datetime = datetime
 (database.run_db, database.get_config, database.set_config, database.get_connection, database.release) = orig
 

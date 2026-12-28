@@ -14,7 +14,7 @@ saldo diz uma coisa, a soma das transacoes diz outra, e nada no log conta o que
 houve. E' o formato das 12 divergencias que a auditoria do Oseias achou.
 
 O detalhe cruel: varias dessas funcoes ganharam ao longo do mes um comentario
-explicando que sao atomicas. O zero_player_balance le e zera numa query so; o
+explicando que sao atomicas. O zero_player_balance lia e zerava numa query so; o
 debit_player_balance confere e debita numa query so. E' verdade, e nao adianta
 aqui — protege contra dois lideres ao mesmo tempo, nao contra o extrato ficar
 pra tras. Era a atomicidade certa no lugar errado.
@@ -122,21 +122,13 @@ checar(i_extrato != -1 and i_extrato < i_commit,
        'o INSERT do extrato acontece ANTES do commit (senao nao e a mesma transacao)')
 checar(conn.extratos[0][1] == 500, f'o valor bate ({conn.extratos[0][1]})')
 
-print('\n-- debit_player_balance (o /pagar_saldo)')
+print('\n-- debit_player_balance (o /pagar_saldo e o /zerar_saldo)')
 conn, novo = rodar(database.debit_player_balance, '123', 'Fulano', 300,
                    ('payment', 'Pagamento', 'Oseias'))
 checar(conn.commits == 1, f'um commit so (deu {conn.commits})')
 checar(len(conn.extratos) == 1, 'extrato gravado')
 checar(conn.extratos[0][1] == -300,
        f'valor NEGATIVO no extrato de saida ({conn.extratos[0][1]})')
-
-print('\n-- zero_player_balance (o /zerar_saldo e o confisco)')
-conn, antigo = rodar(database.zero_player_balance, '123', 'Fulano',
-                     ('confiscation', 'Saldo confiscado', 'Oseias'))
-checar(conn.commits == 1, f'um commit so (deu {conn.commits})')
-checar(len(conn.extratos) == 1, 'extrato gravado')
-checar(conn.extratos[0][1] == -1000.0,
-       f'registra o saldo que HAVIA, nao zero ({conn.extratos[0][1]})')
 
 print('\n-- sem extrato= continua funcionando (chamadas antigas)')
 conn, _ = rodar(database.update_player_balance, '123', 'Fulano', 500)
@@ -147,7 +139,6 @@ print('\n-- quem chama passa o extrato? (o ponto todo)')
 import re
 for arquivo, funcao in [('bank.py', 'update_player_balance'),
                         ('bank.py', 'debit_player_balance'),
-                        ('bank.py', 'zero_player_balance'),
                         # desde 29/10 o confisco usa confiscar_saida (aviso +
                         # saldo + extrato numa transação; ver test_confisco.py)
                         ('members.py', 'confiscar_saida')]:
@@ -161,8 +152,7 @@ for arquivo in ['bank.py', 'members.py']:
     linhas = fonte.splitlines()
     sobrou = []
     for i, l in enumerate(linhas):
-        if not re.search(r'database\.(update_player_balance|debit_player_balance|'
-                         r'zero_player_balance)', l):
+        if not re.search(r'database\.(update_player_balance|debit_player_balance)', l):
             continue
         # olha as 6 linhas seguintes atras de um add_transaction solto
         janela = '\n'.join(linhas[i:i + 6])

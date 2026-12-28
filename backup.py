@@ -28,7 +28,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import database
-from discord_utils import SEM_MENCOES, alertar_financeiro
+from discord_utils import SEM_MENCOES, alertar_financeiro, sem_derrubar
 from permissions import SO_LIDERANCA, is_financial
 
 FORMATO = 'xnomercy-backup-1'
@@ -44,7 +44,7 @@ TABELAS = [
     'scheduled_events', 'slot_assignments', 'pending_splits',
     'events', 'event_participants', 'event_templates',
     'energy_records', 'tickets', 'ticket_messages',
-    'builds', 'price_alerts', 'purge_strikes', 'albion_guild_members',
+    'builds', 'purge_strikes',
     'guild_config', 'site_config', 'site_sections', 'welcome_config',
     'permissions', 'app_users',
     'advertencias', 'advertencia_fila',
@@ -52,6 +52,8 @@ TABELAS = [
     'regear_historico',   # criada pelo site (BUG-R5, revisão de dezembro)
     'registro_fila',
     'evento_imagem',      # qual imagem de comp cada evento usa (site, 23/12/2026)
+    'evento_edicoes',     # o que mudou num evento já postado (site, 28/12/2026)
+    'chamadas',           # quem foi a cada CTA, e quem conferiu as faltas (28/12/2026)
 ]
 
 # Fora de propósito. Preço, catálogo e receitas: o price_updater e o site baixam
@@ -64,6 +66,11 @@ FORA = (
     # Imagens das comps (PNG de centenas de KB cada): estourariam o limite do
     # arquivo da cópia. Os originais ficam no PC do Oseias e dá pra subir de novo.
     'comp_imagens',
+    # Parada desde agosto: nenhum código cria nem usa. Enquanto ia na cópia, a
+    # restauração num banco novo parava nela sem gravar nada (V3-02).
+    'albion_guild_members',
+    # Do /alerta_preco, que saiu em 28/12/2026 sem ninguém nunca ter criado um.
+    'price_alerts',
 )
 
 # Hash de senha não vai pra arquivo postado no Discord, nem criptografado. Numa
@@ -203,6 +210,8 @@ class BackupCog(commands.Cog):
         await canal.send(texto, file=discord.File(io.BytesIO(conteudo), filename=nome),
                          allowed_mentions=SEM_MENCOES)
         print(f'[backup] postado em #{canal.name}: {resumo["bytes"]} bytes, {n}')
+        with sem_derrubar('backup: anotar a hora'):
+            await database.run_db(database.set_config, 'backup_ultimo', agora.isoformat())
         return True, f'Cópia postada em {canal.mention}.'
 
     @tasks.loop(time=HORARIO)
@@ -220,7 +229,15 @@ class BackupCog(commands.Cog):
 
     @backup_diario.before_loop
     async def antes_do_backup(self):
+        """Ao ligar: se a última cópia tem mais de 24 h, faz uma agora. O bot estava fora às 4h,
+        ou a cópia falhou, e o dia ficava sem cópia sem ninguém saber (V3-17)."""
         await self.bot.wait_until_ready()
+        with sem_derrubar('backup: cópia atrasada'):
+            ultima = await database.run_db(database.get_config, 'backup_ultimo', True)
+            um_dia = datetime.timedelta(hours=24)
+            if ultima and datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(ultima) < um_dia:
+                return
+            await self.backup_diario()
 
     @app_commands.command(name='backup_agora',
                           description='[FINANCEIRO] Gera a cópia do banco agora e posta no canal privado.')

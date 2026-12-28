@@ -114,13 +114,13 @@ def zerar():
     # O ensure_player grava na mesma linha e esperaria antes: a corrida é entre ele e a leitura do saldo.
     cadastro, D.ensure_player = D.ensure_player, lambda *a: None
     try:
-        D.zero_player_balance('6', 'Teste', ('zero', 'zerado', 'L'))
+        D.debit_player_balance('6', 'Teste', 1000, ('withdrawal', 'zerado', 'L'))   # o que a pergunta mostrou
     finally:
         D.ensure_player = cadastro
 
 
 d = saida('6', 1000)
-for rotulo, valor, funcao, sobra in (('zerar x pagamento de 500', 500, zerar, 0),
+for rotulo, valor, funcao, sobra in (('zerar x pagamento de 500', 500, zerar, 500),
                                      ('zerar x outro líder zerando', -1000, zerar, 0),
                                      ('confiscar x pagamento de 500', 500, lambda: D.confiscar_saida(d, 'L'), 500)):
     esperou, ficou, extrato = enquanto_outro_grava(valor, funcao)
@@ -143,6 +143,12 @@ checar(s1 == 1 and s2 == 1, f'mesma janela conta uma vez ({s1}, {s2})')
 sql("UPDATE purge_strikes SET updated_at = NOW() - make_interval(hours => %s)", D.STRIKE_JANELA_HORAS + 1)
 s3 = D.purge_strike_add('9', 'Nick')
 checar(s3 == 2, f'janela nova conta de novo ({s3})')
+sql("UPDATE purge_strikes SET updated_at = NOW() - make_interval(days => %s)", D.STRIKE_VALE_DIAS - 1)
+s4 = D.purge_strike_add('9', 'Nick')
+checar(s4 == 3, f'API fora uns dias no meio: continua seguida ({s4})')
+sql("UPDATE purge_strikes SET updated_at = NOW() - make_interval(days => 60)")
+s5 = D.purge_strike_add('9', 'Nick')
+checar(s5 == 1, f'caiu há 60 dias, voltou e faltou agora: começa do 1, não cai na primeira (V3-14) ({s5})')
 
 print('\n-- recusa de split')
 ev = sql("INSERT INTO scheduled_events(title,channel_id,slots,scheduled_time,status,created_by) VALUES('E','1','[]','2026-01-01T00:00','pending_split','x') RETURNING id")[0][0]

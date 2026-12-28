@@ -78,6 +78,33 @@ def cortar(texto, limite: int) -> str:
     return t if len(t) <= limite else t[:limite - 1] + '…'
 
 
+def caber(linhas, limite, aviso, fim=(), corta_em=lambda linha: bool(linha.strip())):
+    """As linhas que cabem em `limite` caracteres, cortando só em linha inteira
+    onde corta_em(linha) deixa (BUG-R6: antes cortava no meio, sem dizer quanto
+    faltou). Se não couber tudo, termina com aviso(linhas_de_fora) e com `fim`,
+    que nunca sai (o total do pedido)."""
+    linhas, fim = list(linhas), list(fim)
+    tudo = '\n'.join(linhas + fim)
+    if len(tudo) <= limite:
+        return tudo
+    for corte in range(len(linhas) - 1, 0, -1):
+        if not corta_em(linhas[corte]):
+            continue
+        base = linhas[:corte]
+        while base and not base[-1].strip():
+            base.pop()
+        texto = '\n'.join(base + ['', aviso(linhas[corte:])] + fim)
+        if len(texto) <= limite:
+            return texto
+    return cortar(tudo, limite)
+
+
+def recusado(erro):
+    """O Discord entendeu o pedido e disse não: tentar de novo dá no mesmo."""
+    return (isinstance(erro, (ValueError, TypeError))      # o id do canal não é um número
+            or (isinstance(erro, discord.HTTPException) and 400 <= erro.status < 500 and erro.status != 429))
+
+
 def tamanho_embed(embed) -> int:
     """Soma tudo que conta pro teto de 6000 do Discord."""
     return (len(embed.title or '') + len(embed.description or '')

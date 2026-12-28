@@ -57,7 +57,7 @@ def ciclo(segunda):
     fulano = types.SimpleNamespace(id=1, nick='[NM] Fulano', display_name='[NM] Fulano', mention='<@1>',
                                    bot=False, roles=[MEMBRO], remove_roles=tirar, add_roles=por, edit=renomear)
 
-    async def enviar(texto=None, **kw): avisos.append(texto or '')
+    async def enviar(texto=None, embed=None, **kw): avisos.append(texto or embed.description)
     servidor = types.SimpleNamespace(roles=[MEMBRO, AMIGO], members=[fulano],
                                      get_channel=lambda cid: types.SimpleNamespace(send=enviar))
     respostas = [GUILD, segunda]
@@ -74,7 +74,8 @@ def ciclo(segunda):
 
     async def run_db(fn, *a):
         return {'purge_strike_add': somar, 'purge_strike_clear': lambda did: faltas.pop(did, None),
-                'vincular_quem_falta': lambda pares: 0, 'get_config': lambda chave: '77'}[fn.__name__](*a)
+                'vincular_quem_falta': lambda pares: 0, 'personagens_vinculados': dict, 'set_config': lambda *x: None, 
+                'get_config': lambda *x: '77'}[fn.__name__](*a)
     cog = ap.AutoPurgeCog.__new__(ap.AutoPurgeCog)
     cog._get_guild = lambda: servidor
     cog._get_albion_guild_id = lambda: 'g'
@@ -92,7 +93,7 @@ def ciclo(segunda):
 
 print('\n-- quem saiu mesmo: so depois de buscar DE NOVO')
 ordem, faltas, avisos, log, threads = ciclo(GUILD)
-checar(ordem == ['busca', 'busca', 'tirou o cargo', 'pos Amigo', '[AMG] Fulano'],
+checar(ordem == ['busca', 'busca', 'pos Amigo', 'tirou o cargo', '[AMG] Fulano'],
        f'busca duas vezes e so entao mexe no cargo ({ordem})')
 checar(all(t is not threading.main_thread() for t in threads),
        'as duas buscas correm fora do event loop — senao trava o bot')

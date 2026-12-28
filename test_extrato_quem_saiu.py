@@ -217,7 +217,7 @@ print('\n-- nenhum comando de leitura escreve no banco')
 arvore = ast.parse(FONTE)
 LEITURA = {'meu_saldo', 'extrato', 'extrato_membro', 'saldo_membro'}
 ESCRITA = ('ensure_player', 'update_player_balance', 'add_transaction',
-           'debit_player_balance', 'zero_player_balance')
+           'debit_player_balance')
 for no in ast.walk(arvore):
     if not (isinstance(no, ast.AsyncFunctionDef) and no.name in LEITURA):
         continue
@@ -228,7 +228,7 @@ for no in ast.walk(arvore):
 print('\n-- e o ensure_player continua onde DEVE (nos que mexem em prata)')
 checar('ensure_player' in (AQUI / 'database.py').read_text(encoding='utf-8'),
        'a funcao continua existindo')
-for nome in ('update_player_balance', 'debit_player_balance', 'zero_player_balance'):
+for nome in ('update_player_balance', 'debit_player_balance'):
     src = (AQUI / 'database.py').read_text(encoding='utf-8')
     i = src.find(f'def {nome}(')
     corpo = src[i:i + 900]

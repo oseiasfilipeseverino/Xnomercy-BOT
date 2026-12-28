@@ -84,6 +84,21 @@ recusado_ha(r, 50)
 p = parado(r)
 checar(p is not None and p[3] is True and p[4] == 'recusado', f'recusado há 50 h: fecha ({p})')
 
+# V3-10: a staff reabre o ticket que o bot fechou por prazo. Antes, a volta seguinte (10 min) fechava de novo.
+for canal, estado in (('910004', 'montando'), ('910005', 'recusado')):
+    x = novo(canal, estado, 60)
+    recusado_ha(x, 60)
+    q('UPDATE regear_pedidos SET lembrete_em=NOW() - make_interval(hours => 30) WHERE id=%s', (x,))
+    checar(parado(x)[3] is True, f'{estado} há 60 h: fecha')
+    R.cancelar_por_canal(canal)
+    R.restaurar_por_canal(canal)
+    checar(parado(x) is None, f'{estado} reaberto: a conta recomeça, não fecha na volta seguinte ({parado(x)})')
+    passaram = lambda h: q('UPDATE regear_pedidos SET reaberto_em=NOW() - make_interval(hours => %s) WHERE id=%s', (h, x))
+    passaram(25)
+    checar(parado(x) is not None and parado(x)[3] is False, f'{estado} reaberto há 25 h: lembra de novo ({parado(x)})')
+    passaram(49)
+    checar(parado(x) is not None and parado(x)[3] is True, f'{estado} reaberto há 49 h: aí fecha ({parado(x)})')
+
 # Reenviado sai da lista.
 checar(R.enviar(r), 'reenviar funciona')
 checar(parado(r) is None, 'reenviado: sai dos parados')

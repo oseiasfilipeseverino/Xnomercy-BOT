@@ -91,10 +91,11 @@ def somar(did, nome):
 
 async def run_db(fn, *a):
     return {'purge_strike_add': somar, 'purge_strike_clear': lambda did: faltas.pop(did, None),
-            'vincular_quem_falta': lambda pares: 0, 'get_config': lambda chave: '77'}[fn.__name__](*a)
+            'vincular_quem_falta': lambda pares: 0, 'personagens_vinculados': dict, 'set_config': lambda *x: None, 
+            'get_config': lambda *x: '77'}[fn.__name__](*a)
 
 
-async def enviar(texto=None, **kw): avisos.append(texto or '')
+async def enviar(texto=None, embed=None, **kw): avisos.append(texto or embed.description)
 canal = types.SimpleNamespace(send=enviar)
 servidor = types.SimpleNamespace(roles=[MEMBRO, AMIGO], get_channel=lambda cid: canal,
                                  members=[pessoa(1, '[NM] Tempesta'), pessoa(2, '[NM] FulanoQueSaiu')])

@@ -67,9 +67,19 @@ checar(est == 'aguardando' and 11.9 <= float(falta) <= 12.1 and tent == 1, 'não
 sql("UPDATE regear_itens SET conf_proxima = NOW() - INTERVAL '1 minute' WHERE id=%s", (iid,))
 checar([i['id'] for i in R.itens_para_conferir(10)] == [iid], 'passadas as 12 h, volta pra fila')
 
+# V3-11: sem registro no Discord, o ticket diz por quê; registrou, volta ao normal.
+aviso = lambda: sql('SELECT avisos FROM regear_itens WHERE id=%s', (iid,), True)[0]
+checar(R.marcar_conferencia(iid, 'aguardando', R.RETENTAR_SEM_VINCULO, 0, R.SEM_REGISTRO) is True
+       and aviso() == R.SEM_REGISTRO, f'sem registro: troca o aviso e pede para redesenhar ({aviso()!r})')
+checar(R.marcar_conferencia(iid, 'aguardando', R.RETENTAR_SEM_VINCULO, 0, R.SEM_REGISTRO) is False,
+       'de hora em hora, enquanto não registra: nada muda, nada é redesenhado')
+checar(R.marcar_conferencia(iid, 'aguardando', R.RETENTAR_NAO_ACHOU, 1, None) is True
+       and aviso() == R.NAO_CONFERIDO, f'registrou e a morte ainda não apareceu: não diz mais que falta registro ({aviso()!r})')
+R.marcar_conferencia(iid, 'aguardando', R.RETENTAR_SEM_VINCULO, 0, R.SEM_REGISTRO)
+
 checar(R.marcar_conferido(iid, 555001, 'morte 19/11 17:00 · morto por Fulano'), 'marca conferido')
 av, mid, est = sql('SELECT avisos, morte_id, conf_estado FROM regear_itens WHERE id=%s', (iid,), True)
-checar(mid == 555001 and est == 'conferido' and av.splitlines()[0] == R.CONFERIDO and R.NAO_CONFERIDO not in av,
+checar(mid == 555001 and est == 'conferido' and av == R.CONFERIDO,
        f'aviso trocado pra conferido ({av!r})')
 checar(R.mortes_usadas([555001, 1]) == {555001}, 'morte usada aparece em mortes_usadas')
 iid2 = R.add_item(pid, 'build', 'Build 2', 7, 0, 1, None, '', [R.NAO_CONFERIDO], ARMA)

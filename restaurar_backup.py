@@ -31,6 +31,10 @@ LOTE = 200
 # O bot e o site preenchem estas ao subir: é esperado terem linhas num banco novo. A
 # cópia substitui. Sem isto a restauração batia na chave repetida e não gravava nada.
 SEMENTES = ('guild_config', 'permissions', 'ticket_messages', 'welcome_config', 'site_config', 'site_sections')
+# Tabela que as cópias até 28/12/2026 trazem e nenhum código cria mais: num banco novo ela
+# não existe, e a restauração parava ali sem gravar nada (V3-02). Só as desta lista são
+# puladas; qualquer outra que falte continua parando tudo.
+APOSENTADAS = ('albion_guild_members', 'price_alerts')
 
 
 def carregar(caminho):
@@ -112,6 +116,11 @@ def restaurar(conn, doc, forcar=False):
     """Insere tudo numa transação só: ou volta inteiro, ou nada muda."""
     c = conn.cursor()
     try:
+        for t in APOSENTADAS:
+            if t in doc['tabelas'] and not _tipos(c, t):
+                n = len(doc['tabelas'][t]['linhas'])
+                print(f'  {t}: {n} linha(s) de uma tabela que não existe mais, deixadas de fora')
+                doc = dict(doc, tabelas={k: v for k, v in doc['tabelas'].items() if k != t})
         # Antes de gravar: tabela ou coluna faltando era pulada e o fim dizia "Pronto",
         # sem players e sem saldos, se só um dos dois tivesse criado as tabelas.
         faltam = []

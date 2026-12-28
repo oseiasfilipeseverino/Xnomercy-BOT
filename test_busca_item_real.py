@@ -1,10 +1,12 @@
-"""/preco e /alerta_preco com a sugestão escolhida na lista, em Postgres de verdade (22/12/2026).
+"""/preco com a sugestão escolhida na lista, em Postgres de verdade (22/12/2026).
 
 Quem escolhe uma sugestão manda o código do item (T4_BAG), e não o nome. A busca apagava o "_" e
 procurava T4BAG: nunca achava, e a pessoa lia "escolha uma sugestão da lista", que é o que ela
 tinha acabado de fazer. Estava assim desde 08/07.
 
-A busca, as sugestões e os comandos são os de verdade; só o Discord e o catálogo são de mentira.
+28/12 (V3-18): "8.3" e "bolsa 6" são tier e encantamento, e nome em inglês também acha.
+
+A busca, as sugestões e o comando são os de verdade; só o Discord e o catálogo são de mentira.
 Só roda pela testes_banco.py (Postgres descartável).
 Uso:  python testes_banco.py test_busca_item_real.py
 """
@@ -32,7 +34,7 @@ import database as D  # noqa: E402
 import market  # noqa: E402
 import regear  # noqa: E402
 
-QUEM = '941'
+INGLES = {'BAG': "Elder's Bag", '2H_CROSSBOW': "Elder's Crossbow", '2H_CROSSBOWLARGE': "Elder's Heavy Crossbow"}
 # "Sacola" é mais curto que "Bolsa do Adepto" de propósito: sem a regra do código exato, a busca
 # por T4_BAG daria T4_BAG_INSIGHT, porque o empate vai para o nome mais curto.
 CATALOGO = [
@@ -59,7 +61,6 @@ def sql(q, *a):
 
 def tirar_tudo():
     sql('DROP TABLE IF EXISTS items_catalog')
-    sql('DELETE FROM price_alerts WHERE discord_id=%s', QUEM)
     for uid, _, _ in CATALOGO:
         sql('DELETE FROM prices_cache WHERE item_id=%s', uid)
 
@@ -74,9 +75,11 @@ def preparar():
         com, sem = 'áàâãéêíóôõúç', 'aaaaeeiooouc'
         sql('CREATE OR REPLACE FUNCTION unaccent(text) RETURNS text LANGUAGE sql IMMUTABLE AS '
             f"$$ SELECT translate($1, '{com + com.upper()}', '{sem + sem.upper()}') $$")
-    sql("CREATE TABLE items_catalog (unique_name TEXT PRIMARY KEY, name_pt TEXT DEFAULT '', tier INTEGER DEFAULT 0)")
+    sql("CREATE TABLE items_catalog (unique_name TEXT PRIMARY KEY, name_pt TEXT DEFAULT '', name_en TEXT DEFAULT '', "
+        'tier INTEGER DEFAULT 0)')
     for i, (uid, nome, tier) in enumerate(CATALOGO, 1):
-        sql('INSERT INTO items_catalog (unique_name, name_pt, tier) VALUES (%s,%s,%s)', uid, nome, tier)
+        sql('INSERT INTO items_catalog (unique_name, name_pt, name_en, tier) VALUES (%s,%s,%s,%s)', uid, nome,
+            INGLES.get(uid.split('@')[0][3:], uid), tier)
         sql("INSERT INTO prices_cache (item_id, city, quality, sell_min) VALUES (%s,'Caerleon',1,%s)", uid, i * 1000)
 
 
@@ -90,7 +93,7 @@ class Interacao:
     """Guarda o que a pessoa lê: textos e embeds."""
 
     def __init__(self):
-        self.user = types.SimpleNamespace(id=int(QUEM))
+        self.user = types.SimpleNamespace(id=941)
         self.response = self.followup = self
         self.textos, self.embeds = [], []
 
@@ -111,20 +114,18 @@ class Interacao:
 
 
 async def comandos():
-    cog, abaixo = market.MarketCog(None), types.SimpleNamespace(value='below')
+    cog = market.MarketCog(None)
     lista = await market.MarketCog._item_autocomplete(cog, Interacao(), 'bolsa')
     checar([c.value for c in lista] == ['T8_BAG', 'T4_BAG'], f'"bolsa" sugere as duas ({[c.value for c in lista]})')
+    lista81 = await market.MarketCog._item_autocomplete(cog, Interacao(), 'besta 8.1')
+    checar([(c.value, c.name) for c in lista81] == [('T8_2H_CROSSBOW@1', 'Besta do Ancião (T8.1)'), ('T8_2H_CROSSBOWLARGE@1', 'Besta Pesada do Ancião (T8.1)')],
+           f'"besta 8.1" sugere as encantadas, dizendo o encantamento ({[c.name for c in lista81]})')
     # Uma sugestão de cada item, e um código encantado digitado à mão.
-    for uid, nome in [(c.value, c.name) for c in lista] + [('T8_2H_CROSSBOW@1', 'Besta do Ancião (T8)')]:
+    for uid, nome in [(c.value, c.name) for c in lista] + [('T8_2H_CROSSBOW@1', 'Besta do Ancião (T8.1)')]:
         it = Interacao()
         await market.MarketCog.preco.callback(cog, it, uid)
         lido = [(e.title, e.description.split('`')[1]) for e in it.embeds]
         checar(lido == [(nome, uid)], f'/preco com {uid}: mostra o próprio item ({lido or it.textos})')
-        it = Interacao()
-        await market.MarketCog.alerta_preco.callback(cog, it, uid, 500, abaixo)
-        gravado = sql('SELECT item_id, target_price FROM price_alerts WHERE discord_id=%s ORDER BY id DESC LIMIT 1', QUEM)
-        checar([list(g) for g in gravado] == [[uid, 500]] and 'criado' in ' '.join(it.textos),
-               f'/alerta_preco com {uid}: cria o alerta do próprio item ({[list(g) for g in gravado]}, {it.textos})')
     it = Interacao()
     await market.MarketCog.preco.callback(cog, it, 'T9_NAO_EXISTE')
     checar(not it.embeds and it.textos == [market.NENHUM_ITEM.format('T9_NAO_EXISTE')], 'código que não existe continua sem achar')
@@ -148,13 +149,25 @@ try:
                             ('T8 bag', ['T8_BAG', 'T8_BAG@2']), ('espada', []), ('b', []), ('', [])):
         checar(achar(texto) == esperado, f'{texto!r}: {achar(texto)}')
 
+    print('\n-- tier e encantamento escritos junto')
+    for texto, esperado in (('besta 8.1', ['T8_2H_CROSSBOW@1', 'T8_2H_CROSSBOWLARGE@1']), ('8.1 besta', ['T8_2H_CROSSBOW@1', 'T8_2H_CROSSBOWLARGE@1']),
+                            ('Besta do Ancião T8.1', ['T8_2H_CROSSBOW@1', 'T8_2H_CROSSBOWLARGE@1']), ('besta 8@1', ['T8_2H_CROSSBOW@1', 'T8_2H_CROSSBOWLARGE@1']),
+                            ('besta 8.0', bestas[:2]), ('besta 5', bestas[4:]), ('t5 besta', bestas[4:]), ('bolsa 4', ['T4_BAG', 'T4_BAG@1']),
+                            ('bolsa 6', []), ('besta 8.3', []), ('8.1', []), ('8', []), ('t8', [])):
+        checar(achar(texto) == esperado, f'{texto!r}: {achar(texto)}')
+    for texto, esperado in (('Besta do Ancião 8.1', 'T8_2H_CROSSBOW@1'), ('Besta Pesada do Ancião', 'T8_2H_CROSSBOWLARGE'), ('besta 8.1', None)):
+        checar(regear._buscar_no_catalogo(texto) == esperado, f'peça do regear {texto!r}: {regear._buscar_no_catalogo(texto)}')
+    print('\n-- nome em inglês')
+    for texto, esperado in (('heavy crossbow', ['T8_2H_CROSSBOWLARGE', 'T8_2H_CROSSBOWLARGE@1']), ('heavy crossbow 8.1', ['T8_2H_CROSSBOWLARGE@1'])):
+        checar(achar(texto) == esperado, f'{texto!r}: {achar(texto)}')
+
     print('\n-- %, _ e \\ valem como letra')
     for texto in ('%%', '__', '%_', '\\\\', 'bolsa\\', '%%%%%%'):
         checar(achar(texto) == [], f'{texto!r} não traz o catálogo ({achar(texto)})')
     for texto, uid in (('a%b', 'X1'), ('a_b', 'X2'), ('a\\b', 'X3'), ('azb', 'X4')):
         checar(achar(texto) == [uid], f'{texto!r} só acha quem tem isso no nome ({achar(texto)})')
 
-    print('\n-- os comandos')
+    print('\n-- o comando')
     asyncio.run(comandos())
 finally:
     tirar_tudo()

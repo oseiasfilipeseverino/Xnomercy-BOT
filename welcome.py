@@ -177,55 +177,37 @@ class WelcomeCog(commands.Cog):
             print(f'[welcome] Erro on_member_join: {e}', file=sys.stderr)
  
     # ── Evento: membro saiu ────────────────────────────────────────────────────
-    # IMPORTANTE (limitação do Discord): assim que a pessoa sai, se ela não
-    # compartilha nenhum outro servidor com o bot, o Discord BLOQUEIA a DM
-    # (Forbidden). A DM só costuma passar quando o canal de DM já existia — ex:
-    # a pessoa recebeu a DM de boas-vindas na entrada. Por isso o envio é
-    # best-effort: se falhar, só registra e segue (nunca quebra). O aviso no
-    # canal de saídas, esse sim, sempre funciona.
+    # Só no canal de saídas. A DM de despedida saiu em 28/12/2026 (V3-07): quem deixou o
+    # servidor não divide mais nenhum com o bot, e o Discord recusava todas (27 de 27).
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
         try:
-            title = await database.run_db(database.get_config, 'goodbye_title') or 'Até a próxima!'
-            raw_msg = await database.run_db(database.get_config, 'goodbye_message') or (
-                '{nome} saiu do XnoMercy. Obrigado por ter feito parte da guild — '
-                'as portas ficam abertas se um dia quiser voltar.'
-            )
-            site_url = await database.run_db(database.get_config, 'site_url') or SITE_PADRAO
-            message = (raw_msg
-                       .replace('{mention}', member.mention)
-                       .replace('{nome}', member.display_name)
-                       .replace('{site}', f'[🌐 Acesse o site da guild]({site_url})'))
-
-            embed = discord.Embed(title=title, description=message, color=cores.OURO)
-            embed.set_thumbnail(url=member.display_avatar.url)
-            embed.set_footer(text='XnoMercy Guild')
-
-            # Aviso no canal de saídas (sempre funciona)
             ch_id = await database.run_db(database.get_config, 'channel_saidas_membros')
-            if ch_id:
-                ch = member.guild.get_channel(int(ch_id))
-                if ch:
-                    try:
-                        await ch.send(embed=embed)
-                    except Exception as e:
-                        print(f'[goodbye] Erro no canal: {e}', file=sys.stderr)
-
-            # DM de despedida — best-effort (ver comentário acima)
-            try:
-                await member.send(embed=embed)
-                print(f'[goodbye] DM enviado para {member.display_name}')
-            except discord.Forbidden:
-                # Caso mais comum: pessoa já saiu / bloqueou DM. Esperado, não é erro.
-                print(f'[goodbye] Não foi possível enviar DM para {member.display_name} (já saiu ou DM fechada)')
-            except Exception as e:
-                print(f'[goodbye] Erro DM: {e}', file=sys.stderr)
-
+            ch = member.guild.get_channel(int(ch_id)) if ch_id else None
+            if ch:
+                await ch.send(embed=await self._despedida(member))
         except Exception as e:
             print(f'[goodbye] Erro on_member_remove: {e}', file=sys.stderr)
 
+    async def _despedida(self, member):
+        """O aviso de saída, com o texto do /configurar_despedida."""
+        title = await database.run_db(database.get_config, 'goodbye_title') or 'Até a próxima!'
+        raw_msg = await database.run_db(database.get_config, 'goodbye_message') or (
+            '{nome} saiu do XnoMercy. Obrigado por ter feito parte da guild — '
+            'as portas ficam abertas se um dia quiser voltar.'
+        )
+        site_url = await database.run_db(database.get_config, 'site_url') or SITE_PADRAO
+        message = (raw_msg
+                   .replace('{mention}', member.mention)
+                   .replace('{nome}', member.display_name)
+                   .replace('{site}', f'[🌐 Acesse o site da guild]({site_url})'))
+        embed = discord.Embed(title=title, description=message, color=cores.OURO)
+        embed.set_thumbnail(url=member.display_avatar.url)
+        embed.set_footer(text='XnoMercy Guild')
+        return embed
+
     # ── /configurar_despedida ──────────────────────────────────────────────────
-    @app_commands.command(name='configurar_despedida', description='[LÍDER] Edita a mensagem de despedida (quando alguém sai).')
+    @app_commands.command(name='configurar_despedida', description='[LÍDER] Edita o aviso que sai no canal de saídas quando alguém deixa o servidor.')
     @app_commands.describe(
         titulo  ='Título da mensagem',
         mensagem='Mensagem (use {nome} para o nome, {mention} para marcar, {site} para o link)',
@@ -244,12 +226,12 @@ class WelcomeCog(commands.Cog):
         embed = discord.Embed(title='✅ Despedida Atualizada', color=cores.VERDE)
         embed.add_field(name='Título',   value=titulo,   inline=False)
         embed.add_field(name='Mensagem', value=mensagem, inline=False)
-        embed.set_footer(text='A DM de despedida é best-effort — o Discord bloqueia o envio pra quem já saiu e não compartilha outro servidor com o bot. O aviso no canal de saídas sempre funciona.')
+        embed.set_footer(text='Sai no canal de saídas, escolhido em /configurar_canal. Para ver como fica: /testar_despedida.')
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     # ── /testar_despedida ──────────────────────────────────────────────────────
-    @app_commands.command(name='testar_despedida', description='[LÍDER] Testa a DM de despedida (envia pra você mesmo).')
-    @app_commands.describe(usuario='Quem recebe o teste (padrão: você mesmo)')
+    @app_commands.command(name='testar_despedida', description='[LÍDER] Mostra como fica o aviso de saída. Só você vê.')
+    @app_commands.describe(usuario='A pessoa do exemplo (padrão: você)')
     async def testar_despedida(self, interaction: discord.Interaction, usuario: discord.Member = None):
         # defer antes de tudo: as consultas abaixo passam pelo run_db (nao
         # travam o bot), mas ainda demoram — e o Discord desiste da interacao
@@ -259,31 +241,8 @@ class WelcomeCog(commands.Cog):
         if not is_financial(interaction.user):
             await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
             return
-        target = usuario or interaction.user
-        title = await database.run_db(database.get_config, 'goodbye_title') or 'Até a próxima!'
-        raw_msg = await database.run_db(database.get_config, 'goodbye_message') or (
-            '{nome} saiu do XnoMercy. Obrigado por ter feito parte da guild — '
-            'as portas ficam abertas se um dia quiser voltar.'
-        )
-        site_url = await database.run_db(database.get_config, 'site_url') or SITE_PADRAO
-        message = (raw_msg
-                   .replace('{mention}', target.mention)
-                   .replace('{nome}', target.display_name)
-                   .replace('{site}', f'[🌐 Acesse o site da guild]({site_url})'))
-        embed = discord.Embed(title=title, description=message, color=cores.OURO)
-        embed.set_thumbnail(url=target.display_avatar.url)
-        embed.set_footer(text='XnoMercy Guild | Mensagem de despedida (teste)')
-        try:
-            await target.send(embed=embed)
-            await interaction.followup.send(
-                f'✅ DM de despedida enviada para **{target.display_name}**! '
-                f'(No caso real, o Discord pode bloquear pra quem já saiu — ver /configurar_despedida.)',
-                ephemeral=True)
-        except discord.Forbidden:
-            await interaction.followup.send(DM_FECHADA.format(target.display_name), ephemeral=True)
-        except Exception as e:
-            print(f'[goodbye] {e}', file=sys.stderr)
-            await interaction.followup.send('❌ Erro ao enviar a DM. Tente novamente.', ephemeral=True)
+        await interaction.followup.send('Assim fica no canal de saídas:', ephemeral=True,
+                                        embed=await self._despedida(usuario or interaction.user))
 
     # ── /testar_boas_vindas ────────────────────────────────────────────────────
     @app_commands.command(name='testar_boas_vindas', description='[LÍDER] Testa o envio da mensagem de boas-vindas via DM.')
@@ -363,6 +322,7 @@ class WelcomeCog(commands.Cog):
         app_commands.Choice(name='💰 Financeiro',         value='channel_financeiro'),
         app_commands.Choice(name='📋 Logs',               value='channel_logs'),
         app_commands.Choice(name='🚪 Saídas de Membros',  value='channel_saidas_membros'),
+        app_commands.Choice(name='🔗 Recrutamento',       value='channel_recrutamento'),
         app_commands.Choice(name='💎 Consultar Saldo',    value='channel_consultar_saldo'),
         app_commands.Choice(name='⚡ Criar Evento',       value='channel_criar_evento'),
         app_commands.Choice(name='👊 Participar',         value='channel_participar'),
@@ -385,6 +345,7 @@ class WelcomeCog(commands.Cog):
             'channel_financeiro':      '💰 Financeiro',
             'channel_logs':            '📋 Logs',
             'channel_saidas_membros':  '🚪 Saídas de Membros',
+            'channel_recrutamento':    '🔗 Recrutamento',
             'channel_consultar_saldo': '💎 Consultar Saldo',
             'channel_criar_evento':    '⚡ Criar Evento',
             'channel_participar':      '👊 Participar',

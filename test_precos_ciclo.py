@@ -14,7 +14,6 @@ import asyncio
 import os
 import pathlib
 import sys
-import threading
 import types
 
 os.environ['DATABASE_URL'] = 'postgresql://x:x@127.0.0.1:1/x'
@@ -83,18 +82,10 @@ async def sem_espera(s):
     await _sleep(0)
 
 pu.asyncio.sleep = sem_espera
-thread_dos_alertas = []
-
-
-def alertas():
-    thread_dos_alertas.append(threading.current_thread().name)
-    return []
-
-pu._get_active_alerts = alertas
 
 
 async def rodar():
-    total = await pu.update_prices_once(bot=object())
+    total = await pu.update_prices_once()
     print(f'  ({len(execs)} comando(s) no banco, {len(conexoes)} conexão(ões), {total} linhas)')
     precos = [e for e in execs if 'INTO prices_cache' in e[0]]
     scans = [e for e in execs if 'INTO prices_scan' in e[0]]
@@ -108,8 +99,6 @@ async def rodar():
     checar(total == 160, f'todas as linhas do ciclo, sem a repetida (160 = 40 itens x 4; veio {total})')
     primeiro = [u for u in pedidos if 'T4_X0,' in u]
     checar(len(primeiro) == 2, f'429 repete o MESMO chunk ({len(primeiro)} pedido(s))')
-    checar(thread_dos_alertas and thread_dos_alertas[0] != threading.main_thread().name,
-           f'alertas lidos fora do event loop ({thread_dos_alertas})')
 
 
 asyncio.run(rodar())

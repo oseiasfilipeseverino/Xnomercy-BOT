@@ -17,10 +17,11 @@ import sys
 from discord.ext import commands, tasks
 
 import database
-from discord_utils import (alertar_financeiro, cortar, add_lista, violacoes, sem_derrubar,
-                           log_channel, DM_FECHADA, LIM_TITULO, LIM_DESCRICAO)
+from discord_utils import (alertar_financeiro, cortar, add_lista, violacoes, sem_derrubar, recusado,
+                           log_channel, DM_FECHADA, LIM_CAMPO, LIM_TITULO, LIM_DESCRICAO)
 from permissions import is_financial, SO_LIDERANCA
-from view_utils import JA_RESOLVIDO, LoggedView
+from view_utils import JA_RESOLVIDO, LoggedModal, LoggedView
+from welcome import SITE_PADRAO
 
 
 async def _log(guild, message: str):
@@ -83,6 +84,17 @@ def _build_embed(split, title_prefix='⏳ Split Pendente (via site)'):
     return embed
 
 
+class RecusarSplitModal(LoggedModal, title='Recusar split'):
+    motivo = discord.ui.TextInput(label='Motivo (quem enviou vai ler)', style=discord.TextStyle.paragraph, max_length=300)
+
+    def __init__(self, painel, mensagem):
+        super().__init__()
+        self.painel, self.mensagem = painel, mensagem
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await self.painel._recusar(interaction, self.mensagem, self.motivo.value.strip())
+
+
 class SitePendingSplitView(LoggedView):
     """View dinâmica por split_id — custom_id embute o id, então sobrevive a
     restart do bot desde que seja re-registrada (ver on_ready abaixo), ao
@@ -96,7 +108,7 @@ class SitePendingSplitView(LoggedView):
         recusar = discord.ui.Button(label='❌ Recusar', style=discord.ButtonStyle.danger,
                                      custom_id=f'xnm:site_split_recusar:{split_id}')
         aprovar.callback = self._aprovar
-        recusar.callback = self._recusar
+        recusar.callback = self._pedir_motivo
         self.add_item(aprovar)
         self.add_item(recusar)
 
@@ -239,14 +251,21 @@ class SitePendingSplitView(LoggedView):
                         )
                         await membro.send(embed=dm)
 
-    async def _recusar(self, interaction: discord.Interaction):
+    async def _pedir_motivo(self, interaction: discord.Interaction):
+        if not is_financial(interaction.user):
+            await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
+            return
+        await interaction.response.send_modal(RecusarSplitModal(self, interaction.message))
+
+    async def _recusar(self, interaction: discord.Interaction, mensagem, motivo: str):
         # defer antes de tudo: as consultas abaixo passam pelo run_db (nao
         # travam o bot), mas ainda demoram — e o Discord desiste da interacao
         # em 3s. Sem isto a pessoa fica no "..." e a resposta nunca chega.
         # Deferido, todo envio daqui pra frente e' followup.
         await interaction.response.defer(ephemeral=True)
-        if not is_financial(interaction.user):
-            await interaction.followup.send(SO_LIDERANCA, ephemeral=True)
+        if not motivo:
+            await interaction.followup.send('❌ Escreva o motivo: quem enviou precisa saber o que corrigir. '
+                                            'Clique em Recusar de novo.', ephemeral=True)
             return
 
         split = await database.run_db(database.get_pending_split, self.split_id)
@@ -254,18 +273,19 @@ class SitePendingSplitView(LoggedView):
             await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
-        if not await database.run_db(database.reject_pending_split, self.split_id, interaction.user.display_name):
+        if not await database.run_db(database.reject_pending_split, self.split_id, interaction.user.display_name, motivo):
             await interaction.followup.send(JA_RESOLVIDO, ephemeral=True)
             return
 
         try:
-            embed = interaction.message.embeds[0]
+            embed = mensagem.embeds[0]
             embed.color = cores.VERMELHO
-            embed.title = f'❌ Split Recusado — {split.get("event_title", "")}'
+            embed.title = cortar(f'❌ Split Recusado — {split["event_title"]}', LIM_TITULO)
+            embed.add_field(name='📝 Motivo', value=cortar(motivo, LIM_CAMPO), inline=False)
             embed.set_footer(text=f'Recusado por {interaction.user.display_name}')
             for item in self.children:
                 item.disabled = True
-            await interaction.message.edit(embed=embed, view=self)
+            await mensagem.edit(embed=embed, view=self)
         except Exception as e:
             print(f'[site_splits] erro ao editar embed de recusa do split {self.split_id}: {e}', file=sys.stderr)
 
@@ -274,15 +294,14 @@ class SitePendingSplitView(LoggedView):
         # pergunta "por que esse conteúdo nunca foi pago?" não tem onde ser
         # respondida.
         try:
-            nome_evento = split.get('event_title') or f'Evento #{split["event_id"]}'
             await _log(interaction.guild,
                 f'❌ **{interaction.user.display_name}** recusou o split de '
-                f'**{nome_evento}**. Enviado por {split.get("submitted_by") or "?"}.')
+                f'**{split["event_title"]}**. Enviado por {split.get("submitted_by") or "?"}.\n**Motivo:** {motivo}')
         except Exception as e:
             print(f'[site_splits] erro ao logar recusa do split {self.split_id}: {e}', file=sys.stderr)
 
         try:
-            await interaction.followup.send('❌ Split recusado. O evento voltou para Finalizados.', ephemeral=True)
+            await interaction.followup.send('❌ Split recusado. O evento voltou para Finalizados, e quem enviou vai receber o motivo.', ephemeral=True)
         except Exception as e:
             print(f'[site_splits] erro ao responder recusa do split {self.split_id}: {e}', file=sys.stderr)
 
@@ -295,6 +314,7 @@ class SiteSplitsCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self._falhas = {}          # split_id -> tentativas seguidas que falharam
+        self._avisados = set()     # recusas já avisadas cuja marca o banco não gravou
         self.post_pending_splits.start()
 
     def cog_unload(self):
@@ -313,8 +333,42 @@ class SiteSplitsCog(commands.Cog):
         except Exception as e:
             print(f'[site_splits] erro ao restaurar views: {e}', file=sys.stderr)
 
+    async def _avisar_recusa(self, split) -> bool:
+        """DM para quem enviou, com o motivo e o link para corrigir. Sem DM (fechada, ou não se sabe quem
+        é), o canal de logs pede para alguém avisar. False: o Discord não respondeu, fica para depois."""
+        quem = split['enviado_por_id']
+        membro = next((m for g in self.bot.guilds if quem.isdigit() and (m := g.get_member(int(quem)))), None)
+        if membro:
+            site = (await database.run_db(database.get_config, 'site_url') or SITE_PADRAO).rstrip('/')
+            try:
+                await membro.send(embed=discord.Embed(title='❌ Seu split foi recusado', color=cores.VERMELHO, description=cortar(
+                    f'**{split["event_title"]}**, recusado por **{split["reviewed_by"]}**.\n**Motivo:** {split["motivo"]}\n\n'
+                    f'[Corrigir e enviar de novo]({site}/eventos/finalizar/{split["event_id"]}): o que você preencheu já '
+                    'está na tela.', LIM_DESCRICAO)))
+                return True
+            except Exception as e:
+                if not recusado(e):
+                    print(f'[site_splits] DM da recusa do split {split["id"]}: {e!r}', file=sys.stderr)
+                    return False
+        for guild in self.bot.guilds:
+            await _log(guild, f'⚠️ Não consegui mandar DM para **{split["submitted_by"] or "?"}**. Avise que o split de '
+                              f'**{split["event_title"]}** foi recusado.\n**Motivo:** {split["motivo"]}')
+        return True
+
+    async def _avisar_recusas(self):
+        """Avisa cada recusa uma vez, feita aqui ou no site (V3-28)."""
+        try:
+            for split in await database.run_db(database.splits_recusados_sem_aviso):
+                sid = split['id']
+                if sid in self._avisados or await self._avisar_recusa(split):
+                    self._avisados.add(sid)
+                    await database.run_db(database.marcar_recusa_avisada, sid)
+        except Exception as e:
+            print(f'[site_splits] avisar recusas: {e!r}', file=sys.stderr)
+
     @tasks.loop(seconds=20)
     async def post_pending_splits(self):
+        await self._avisar_recusas()
         try:
             unposted = await database.run_db(database.get_pending_splits_unposted)
             if not unposted:

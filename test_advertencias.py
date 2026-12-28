@@ -166,12 +166,18 @@ r = rodar(AD.AdvertenciasCog.advertencia_remover, 'ninguem')
 checar('não tem advertência' in r and '30 dias' in r, f'remover de quem nao tem avisa, e diz que vencida não conta ({r!r})')
 
 print('\n-- fila (pedido feito pelo Claude)')
-fila = [(7, 'telhado, Fantasma', 'Nao pingou no mass', 'Lider (via Claude)', [])]
+def nicks(texto):                 # como _tirar_da_fila devolve: {nick: id no Discord, se veio}
+    return dict.fromkeys(AD.separar_nicks(texto), '')
+
+
+fila = [(7, nicks('telhado, Fantasma'), 'Nao pingou no mass', 'Lider (via Claude)', [])]
 fechados = {}
 _run_db_antigo = run_db
 
 
 async def run_db_fila(fn, *a, **kw):
+    if fn is AD._criar_tabelas:
+        return None
     if fn is AD._tirar_da_fila:
         return fila.pop(0) if fila else None
     if fn is AD._fechar_pedido:
@@ -195,20 +201,20 @@ checar(len(dms['[NM] telhado']) == antes + 1, 'fila vazia nao manda de novo')
 # BUG-E6: o bot reiniciou no meio do pedido. O telhado já tinha sido gravado.
 print('\n-- pedido retomado depois de um reinício')
 antes, gravadas = len(dms['[NM] telhado']), len(banco)
-fila.append((9, 'telhado, anaaaa', 'Nao pingou no mass', 'Lider (via Claude)', ['Telhado']))
+fila.append((9, nicks('telhado, anaaaa'), 'Nao pingou no mass', 'Lider (via Claude)', ['Telhado']))
 asyncio.run(AD.AdvertenciasCog.checar_fila.coro(cog))
 checar(len(dms['[NM] telhado']) == antes and banco[gravadas:] == ['anaaaa'],
        f'quem já tinha sido gravado não ganha outra falta nem outra DM ({banco[gravadas:]})')
 checar('anaaaa (3/3)' in fechados.get(9, ''), 'o resto do pedido é feito')
 checar('reiniciou' in fechados[9] and 'Telhado' in fechados[9], f'e o resumo conta o que aconteceu ({fechados[9]!r})')
-fila.append((10, 'telhado', 'Nao pingou no mass', 'Lider (via Claude)', ['telhado']))
+fila.append((10, nicks('telhado'), 'Nao pingou no mass', 'Lider (via Claude)', ['telhado']))
 gravadas = len(banco)
 asyncio.run(AD.AdvertenciasCog.checar_fila.coro(cog))
 checar(len(banco) == gravadas and 'reiniciou' in fechados.get(10, '') and 'Registradas' not in fechados[10],
        f'se já estava tudo gravado, só fecha o pedido ({fechados.get(10)!r})')
 
 # Na fila não tem quem responda "Quem é?": o resumo ensina a corrigir.
-fila.append((11, 'telhadoo', 'x', 'Lider (via Claude)', []))
+fila.append((11, nicks('telhadoo'), 'x', 'Lider (via Claude)', []))
 asyncio.run(AD.AdvertenciasCog.checar_fila.coro(cog))
 checar('pode ser [NM] telhado' in fechados[11] and '/advertencia_remover' in fechados[11],
        f'nick em dúvida na fila: diz quem pode ser e como corrigir ({fechados[11]!r})')
@@ -218,7 +224,7 @@ def explode(*a, **k):
     raise RuntimeError('discord caiu')
 
 
-fila.append((8, 'anaaaa', 'x', 'y', []))
+fila.append((8, nicks('anaaaa'), 'x', 'y', []))
 aplicar_ok = cog.aplicar
 cog.aplicar = lambda *a, **k: explode()
 asyncio.run(AD.AdvertenciasCog.checar_fila.coro(cog))
@@ -251,9 +257,16 @@ AD._criar_tabela(falso)
 AD._criar_fila(falso)
 checar(feitas == ['advertencias', 'advertencia_fila'], f'as duas tabelas ({feitas})')
 ligou.clear()
+cog_novo = AD.AdvertenciasCog(None)
+cog_novo.checar_fila = types.SimpleNamespace(start=lambda: ligou.append('fila ligada'))
 database.run_db = run_db_fora
 asyncio.run(cog_novo.cog_load())
 checar(ligou == ['_criar_tabelas', 'fila ligada'], f'banco fora ao ligar: a fila liga mesmo assim ({ligou})')
+ligou.clear()
+database.run_db = run_db_ligar
+asyncio.run(AD.AdvertenciasCog.checar_fila.coro(cog_novo))
+asyncio.run(AD.AdvertenciasCog.checar_fila.coro(cog_novo))
+checar(ligou == ['_criar_tabelas', '_tirar_da_fila', '_tirar_da_fila'], f'e a fila cria as tabelas quando ele volta, uma vez ({ligou})')
 
 # SEG-18: a ferramenta preferia a DATABASE_PUBLIC_URL. Se um dia o banco ganhasse
 # porta pública, o pedido passaria pela internet sem ninguém ter escolhido isso.

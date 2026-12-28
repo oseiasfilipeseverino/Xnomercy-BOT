@@ -264,6 +264,10 @@ def init_db():
             reviewed_by TEXT DEFAULT '', reviewed_at TIMESTAMP,
             discord_message_id TEXT DEFAULT '')''')
         garantir_coluna('pending_splits', 'discord_message_id', "TEXT DEFAULT ''")
+        # O motivo da recusa e para quem mandar a DM (V3-28). O site cria as mesmas três.
+        garantir_coluna('pending_splits', 'motivo_recusa', "TEXT DEFAULT ''")
+        garantir_coluna('pending_splits', 'enviado_por_id', "TEXT DEFAULT ''")
+        garantir_coluna('pending_splits', 'avisar_recusa', 'BOOLEAN DEFAULT FALSE')
         c.execute('''CREATE TABLE IF NOT EXISTS tickets (
             id SERIAL PRIMARY KEY, channel_id TEXT UNIQUE,
             discord_id TEXT NOT NULL, username TEXT NOT NULL,
@@ -383,6 +387,18 @@ def init_db():
             event_id    INTEGER PRIMARY KEY,
             imagem_id   INTEGER NOT NULL
         )''')
+        # O que o site mudou num evento que já está no Discord (28/12/2026). Mesma definição
+        # do db.py do site; quem lê é o edit_pending_task.
+        c.execute('''CREATE TABLE IF NOT EXISTS evento_edicoes (
+            id          SERIAL PRIMARY KEY,
+            event_id    INTEGER NOT NULL,
+            aviso       TEXT NOT NULL,
+            avisar      TEXT DEFAULT '',
+            imagem      BOOLEAN DEFAULT FALSE,
+            renumerou   BOOLEAN DEFAULT FALSE,
+            feita       BOOLEAN DEFAULT FALSE,
+            criada_em   TIMESTAMPTZ DEFAULT NOW()
+        )''')
 
         for key, value in [
             ('guild_tax','10'),('vendor_tax','5'),('repair_tax','3'),('setup_done','0'),
@@ -406,12 +422,12 @@ def init_db():
             ('saque','Solicitar Saque','Solicitação de saque!\n\n1. Nick no Albion\n2. Valor que deseja sacar\n3. Como prefere receber\n\nUse /meu-saldo para ver seu saldo.'),
             # 2ª mensagem do ticket de recrutamento (vai logo depois do painel).
             # Editável no /configurar_ticket "Recrutamento (2ª mensagem)"; "-" desliga.
-            # Texto da liderança (26/11).
+            # Texto da liderança (26/11; regra 3 de 27/12).
             ('recrutamento_2','⚔️ BEM-VINDO À XNOMERCY! ⚔️',
              '📜 **Atenção às regras:**\n\n'
              '**1.** Se está online, esteja no **Discord, em call**!\n'
              '**2.** Respeite os colegas.\n'
-             '**3.** A guild **não tem conteúdo obrigatório**, exceto os **transportes**!\n'
+             '**3.** **CTAs** e **transportes** são **obrigatórios**!\n'
              '**4.** Player **inativo** e que não participa de conteúdo será **removido**.\n\n'
              'Bom jogo e bora pra cima! 🔥'),
         ]:
@@ -950,9 +966,8 @@ def get_player_transactions(discord_id, limit=15):
 # E' exatamente o formato das 12 divergencias que a auditoria do Oseias achou.
 #
 # O detalhe cruel: varias dessas funcoes ganharam, ao longo do mes, um comentario
-# explicando que sao atomicas — o zero_player_balance le e zera numa query so, o
-# debit_player_balance confere e debita numa query so. Isso e' verdade e nao
-# adianta aqui: protege contra dois lideres ao mesmo tempo, nao contra o extrato
+# explicando que sao atomicas — o debit_player_balance confere e debita numa
+# query so. Isso e' verdade e nao adianta aqui: protege contra dois lideres ao mesmo tempo, nao contra o extrato
 # ficar pra tras. Era a atomicidade certa no lugar errado.
 #
 # Agora o INSERT do extrato entra ANTES do commit, na mesma transacao. Se ele
@@ -1065,33 +1080,6 @@ def _travar_saldo(c, discord_id):
     espera, mas o `old` dele traz o saldo de antes do outro lançamento, e o extrato não batia (22/12)."""
     c.execute('SELECT 1 FROM players WHERE discord_id=%s FOR UPDATE', (discord_id,))
 
-
-def zero_player_balance(discord_id, username, extrato=None):
-    """Zera o saldo e devolve quanto tinha ANTES, com a linha travada. Sem isso, dois
-    admins zerando ao mesmo tempo liam o mesmo saldo antigo e cada um registrava
-    uma transação de -saldo, dobrando o débito no extrato (o saldo final ficava
-    certo, mas o histórico de auditoria mentia)."""
-    ensure_player(discord_id, username)
-    conn = get_connection()
-    try:
-        c = conn.cursor()
-        _travar_saldo(c, discord_id)
-        # O self-join com `FROM players old` deixa o RETURNING enxergar o valor
-        # ANTES do update (RETURNING sozinho só devolve o valor novo, que aqui é
-        # sempre 0). Padrão documentado do Postgres pra "troca e me diz o antigo".
-        c.execute('UPDATE players p SET balance=0 FROM players old '
-                  'WHERE p.discord_id=%s AND old.discord_id=p.discord_id RETURNING old.balance',
-                  (discord_id,))
-        row = c.fetchone()
-        antigo = float(row[0]) if row else 0.0
-        # So grava extrato se havia saldo: zerar quem ja estava em zero nao e'
-        # movimento nenhum e nao deve poluir o extrato.
-        if antigo > 0 and extrato:
-            _inserir_extrato(c, discord_id, -antigo, extrato)
-        conn.commit()
-        return antigo
-    finally:
-        release(conn)
 
 def get_all_balances():
     """Quem tem saldo, do maior para o menor; None se o banco falhar."""
@@ -1603,12 +1591,24 @@ def get_active_scheduled_events():
     finally:
         release(conn)
 
-def update_scheduled_event_thread(event_id, thread_id, message_id):
+def guardar_post_do_evento(event_id, message_id, thread_id=''):
+    """Guarda o que já saiu no Discord e devolve o estado do evento (None: não existe mais).
+
+    Com o tópico criado o evento está no ar e passa de 'posting' a 'waiting'. Quem
+    cancelou ou apagou no site enquanto o bot postava não é atropelado: só troca se o
+    estado ainda for 'posting' (V3-04 e V3-05)."""
     conn = get_connection()
     try:
         c = conn.cursor()
-        c.execute('UPDATE scheduled_events SET thread_id=%s, message_id=%s WHERE id=%s', (thread_id, message_id, event_id))
+        c.execute("UPDATE scheduled_events SET message_id=%s, thread_id=%s WHERE id=%s RETURNING status",
+                  (message_id, thread_id, event_id))
+        r = c.fetchone()
+        estado = r[0] if r else None
+        if thread_id and estado == 'posting':
+            estado = 'waiting'
+            c.execute("UPDATE scheduled_events SET status=%s WHERE id=%s", (estado, event_id))
         conn.commit()
+        return estado
     finally:
         release(conn)
 
@@ -1770,14 +1770,16 @@ def get_pending_split(split_id):
     conn = get_connection()
     try:
         c = conn.cursor()
-        c.execute('''SELECT id, event_id, total_loot, repair_cost, guild_tax_pct, vendor_tax_pct,
-                            per_player, num_players, participants_json, submitted_by, status
-                     FROM pending_splits WHERE id=%s''', (split_id,))
+        c.execute('''SELECT ps.id, ps.event_id, ps.total_loot, ps.repair_cost, ps.guild_tax_pct, ps.vendor_tax_pct,
+                            ps.per_player, ps.num_players, ps.participants_json, ps.submitted_by, ps.status, se.title
+                     FROM pending_splits ps LEFT JOIN scheduled_events se ON se.id = ps.event_id
+                     WHERE ps.id=%s''', (split_id,))
         r = c.fetchone()
         if not r: return None
         return {'id': r[0], 'event_id': r[1], 'total_loot': r[2], 'repair_cost': r[3],
                 'guild_tax_pct': r[4], 'vendor_tax_pct': r[5], 'per_player': r[6],
-                'num_players': r[7], 'participants_json': r[8], 'submitted_by': r[9], 'status': r[10]}
+                'num_players': r[7], 'participants_json': r[8], 'submitted_by': r[9], 'status': r[10],
+                'event_title': r[11] or f'Evento #{r[1]}'}
     finally:
         release(conn)
 
@@ -1795,12 +1797,15 @@ def approve_pending_split(split_id, reviewed_by):
     finally:
         release(conn)
 
-def reject_pending_split(split_id, reviewed_by):
+def reject_pending_split(split_id, reviewed_by, motivo=''):
+    """Recusa o split, com o motivo, e devolve o evento para Finalizados. O bot avisa quem
+    enviou (avisar_recusa; ver site_splits._avisar_recusas), venha a recusa de onde vier."""
     conn = get_connection()
     try:
         c = conn.cursor()
-        c.execute("UPDATE pending_splits SET status='rejected', reviewed_by=%s, reviewed_at=NOW() WHERE id=%s AND status='pending'",
-                  (reviewed_by, split_id))
+        c.execute("UPDATE pending_splits SET status='rejected', reviewed_by=%s, reviewed_at=NOW(), "
+                  "motivo_recusa=%s, avisar_recusa=TRUE WHERE id=%s AND status='pending'",
+                  (reviewed_by, motivo, split_id))
         # O resultado é o da RECUSA. Antes lia o rowcount do UPDATE do evento,
         # que casa sempre: recusar um split que outro líder acabou de aprovar
         # devolvia True e voltava o evento split_done para 'finished' — ele
@@ -1813,6 +1818,28 @@ def reject_pending_split(split_id, reviewed_by):
                       (split_id,))
         conn.commit()
         return venceu
+    finally:
+        release(conn)
+
+def splits_recusados_sem_aviso():
+    """Recusados que quem enviou ainda não sabe. Os de antes de 28/12/2026 não entram."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('''SELECT ps.id, ps.event_id, ps.submitted_by, ps.enviado_por_id, ps.reviewed_by, ps.motivo_recusa, se.title
+                     FROM pending_splits ps LEFT JOIN scheduled_events se ON se.id = ps.event_id
+                     WHERE ps.avisar_recusa ORDER BY ps.id''')
+        return [{'id': r[0], 'event_id': r[1], 'submitted_by': r[2], 'enviado_por_id': r[3] or '', 'reviewed_by': r[4],
+                 'motivo': r[5], 'event_title': r[6] or f'Evento #{r[1]}'} for r in c.fetchall()]
+    finally:
+        release(conn)
+
+def marcar_recusa_avisada(split_id):
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('UPDATE pending_splits SET avisar_recusa=FALSE WHERE id=%s', (split_id,))
+        conn.commit()
     finally:
         release(conn)
 
@@ -1944,6 +1971,7 @@ def revert_pending_split(split_id):
 
 # ── Auto-purge: confirmação em múltiplas verificações ──────────────────────────
 STRIKE_JANELA_HORAS = 5   # o ciclo do purge é de 6h
+STRIKE_VALE_DIAS = 7      # falta mais velha que isto não é "seguida": a conta recomeça
 
 
 def purge_strike_add(discord_id, albion_nick):
@@ -1952,19 +1980,23 @@ def purge_strike_add(discord_id, albion_nick):
 
     Só conta uma por janela de STRIKE_JANELA: o ciclo do purge roda a cada 6h,
     mas também logo que o bot sobe — dois deploys com minutos de diferença
-    davam 2 strikes e rebaixavam quem a API deixou de fora uma vez (B-22)."""
+    davam 2 strikes e rebaixavam quem a API deixou de fora uma vez (B-22).
+    E falta antiga não conta: quem caiu em outubro e voltou em dezembro perdia o
+    cargo na primeira falta (V3-14)."""
     conn = get_connection()
     try:
         c = conn.cursor()
         c.execute('''INSERT INTO purge_strikes (discord_id, albion_nick, strikes, updated_at)
                      VALUES (%s, %s, 1, NOW())
                      ON CONFLICT (discord_id) DO UPDATE SET
-                       strikes = CASE WHEN purge_strikes.updated_at < NOW() - make_interval(hours => %s)
+                       strikes = CASE WHEN purge_strikes.updated_at < NOW() - make_interval(days => %s) THEN 1
+                                      WHEN purge_strikes.updated_at < NOW() - make_interval(hours => %s)
                                       THEN purge_strikes.strikes + 1 ELSE purge_strikes.strikes END,
                        albion_nick = EXCLUDED.albion_nick,
                        updated_at = CASE WHEN purge_strikes.updated_at < NOW() - make_interval(hours => %s)
                                          THEN NOW() ELSE purge_strikes.updated_at END
-                     RETURNING strikes''', (discord_id, albion_nick, STRIKE_JANELA_HORAS, STRIKE_JANELA_HORAS))
+                     RETURNING strikes''',
+                  (discord_id, albion_nick, STRIKE_VALE_DIAS, STRIKE_JANELA_HORAS, STRIKE_JANELA_HORAS))
         row = c.fetchone()
         conn.commit()
         return int(row[0]) if row else 1
@@ -2236,7 +2268,7 @@ def get_slot_assignments(event_id):
         release(conn)
 
 def assign_slot(event_id, slot_number, discord_id, username):
-    """Sempre devolve texto: 'ok', 'has_slot', 'already_taken' ou 'erro'.
+    """Sempre devolve texto: 'ok', 'has_slot', 'already_taken', 'sem_slot' ou 'erro'.
 
     Nunca levanta. Quem chama (on_message no scheduled_events) não trata
     exceção — se uma escapasse daqui, o jogador digitaria o número do slot e não
@@ -2248,8 +2280,13 @@ def assign_slot(event_id, slot_number, discord_id, username):
         c.execute('SELECT slot_number FROM slot_assignments WHERE scheduled_event_id=%s AND discord_id=%s', (event_id, discord_id))
         if c.fetchone():
             return 'has_slot'
-        c.execute('INSERT INTO slot_assignments (scheduled_event_id,slot_number,discord_id,username) VALUES (%s,%s,%s,%s)',
-                  (event_id, slot_number, discord_id, username))
+        # O número é conferido aqui, e não só na lista que o bot leu antes: o site pode ter
+        # tirado a vaga nesse meio-tempo (C-02).
+        c.execute('INSERT INTO slot_assignments (scheduled_event_id,slot_number,discord_id,username) '
+                  'SELECT id,%s,%s,%s FROM scheduled_events WHERE id=%s AND json_array_length(slots::json) >= %s',
+                  (slot_number, discord_id, username, event_id, slot_number))
+        if not c.rowcount:
+            return 'sem_slot'
         conn.commit()
         return 'ok'
     except Exception as e:
@@ -2337,15 +2374,12 @@ def requeue_stuck_events():
     execucao esteja processando agora.
 
     O 'posting' precisa de cuidado extra por causa da ordem em _post_event:
-    manda a mensagem -> cria o topico -> salva thread_id -> marca 'waiting'.
+    manda a mensagem -> guarda o message_id -> cria o topico -> guarda o thread_id.
 
-    - Com thread_id preenchido, o post JA deu certo e so o ultimo passo se
-      perdeu: vai direto pra 'waiting'. Repostar aqui criaria um evento
-      duplicado no canal.
-    - Sem thread_id, nao da pra saber se a mensagem chegou a sair (a janela e' de
-      milissegundos). Escolha consciente: repostar. Um evento duplicado da pra
-      cancelar em dois cliques; um evento que nunca e' postado fica invisivel
-      pra quem precisa se inscrever."""
+    - Com thread_id preenchido, o post JA deu certo: vai direto pra 'waiting'.
+      Repostar aqui criaria um evento duplicado no canal.
+    - Sem thread_id, volta pra fila. Se a mensagem chegou a sair, o message_id esta
+      no banco e o _post_event apaga essa sobra antes de postar de novo."""
     conn = get_connection()
     try:
         c = conn.cursor()
@@ -2401,6 +2435,7 @@ def delete_scheduled_event(event_id):
     try:
         c = conn.cursor()
         c.execute('DELETE FROM slot_assignments WHERE scheduled_event_id=%s', (event_id,))
+        c.execute('DELETE FROM evento_edicoes WHERE event_id=%s', (event_id,))
         c.execute('DELETE FROM scheduled_events WHERE id=%s', (event_id,))
         conn.commit()
         print(f'[delete_scheduled_event] evento {event_id} apagado')
@@ -2409,6 +2444,43 @@ def delete_scheduled_event(event_id):
         desfazer(conn)
         print(f'[delete_scheduled_event] {event_id}: {e!r}', file=sys.stderr)
         return False
+    finally:
+        release(conn)
+
+
+def get_edicoes_pendentes():
+    """O que o site mudou em evento que já está no Discord, na ordem em que mudou (C-02)."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT e.id, e.event_id, e.aviso, e.avisar, e.imagem FROM evento_edicoes e '
+                  'JOIN scheduled_events s ON s.id = e.event_id '
+                  "WHERE NOT e.feita AND s.status IN ('waiting','active') ORDER BY e.id")
+        return [_row_to_dict(r, ['id', 'event_id', 'aviso', 'avisar', 'imagem']) for r in c.fetchall()]
+    finally:
+        release(conn)
+
+
+def marcar_edicao(edicao_id, feita):
+    """True se mudou. Com dois bots no ar durante um deploy, só um escreve o aviso."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('UPDATE evento_edicoes SET feita=%s WHERE id=%s AND feita IS DISTINCT FROM %s', (feita, edicao_id, feita))
+        mudou = c.rowcount > 0
+        conn.commit()
+        return mudou
+    finally:
+        release(conn)
+
+
+def ultima_renumeracao(event_id):
+    """Quando os números das vagas mudaram pela última vez, ou None."""
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT MAX(criada_em) FROM evento_edicoes WHERE event_id=%s AND renumerou', (event_id,))
+        return c.fetchone()[0]
     finally:
         release(conn)
 
@@ -2429,20 +2501,10 @@ def get_pending_reopen_events():
     finally:
         release(conn)
 
-def set_event_status(event_id, status):
-    conn = get_connection()
-    try:
-        c = conn.cursor()
-        c.execute("UPDATE scheduled_events SET status=%s WHERE id=%s", (status, event_id))
-        conn.commit()
-    finally:
-        release(conn)
-
-
 def reivindicar_evento(event_id, de, para):
     """Troca o status SÓ se ainda estiver em `de`; True se esta chamada venceu.
 
-    As tasks de postar/reabrir/apagar faziam set_event_status incondicional.
+    As tasks de postar/reabrir/apagar trocavam o status sem condição.
     Durante um deploy o bot velho e o novo rodam juntos por alguns segundos:
     os dois liam o evento em 'pending_post' e os dois postavam — mensagem e
     ping em dobro (revisão de 29/10, B-19)."""

@@ -164,7 +164,7 @@ checar(not diretas, f'toda chamada passa por run_db (diretas nas linhas {diretas
 via_run_db = [n.lineno for n in ast.walk(arvore)
               if isinstance(n, ast.Call) and getattr(n.func, 'attr', None) == 'run_db'
               and n.args and getattr(n.args[0], 'id', None) == '_resolve_members']
-checar(len(via_run_db) == 4, f'os 4 comandos (extrato, bonus, pagar, zerar) usam run_db ({len(via_run_db)})')
+checar(len(via_run_db) == 3, f'extrato, bonus e a pergunta do pagar e do zerar usam run_db ({len(via_run_db)})')
 
 print('\n-- afericao')
 checar(not hasattr(bank._Target('1', 'x'), 'name'),

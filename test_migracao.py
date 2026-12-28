@@ -71,6 +71,9 @@ def rodar_init(colunas, conn=None):
 
 MIGRADAS = {
     ('pending_splits', 'discord_message_id'),
+    ('pending_splits', 'motivo_recusa'),
+    ('pending_splits', 'enviado_por_id'),
+    ('pending_splits', 'avisar_recusa'),
     ('scheduled_events', 'link_url'),
     ('events', 'recusas'),
 }

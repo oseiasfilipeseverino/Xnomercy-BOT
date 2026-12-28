@@ -33,14 +33,12 @@ async def run_db(fn, *args):
     chamadas.append(nome)
     if nome == 'get_member_departure':
         return {'id': 7, 'discord_id': '55', 'username': 'Saiu', 'balance': 1000, 'status': 'pending'}
-    if nome in ('confiscar_saida', 'zero_player_balance') and cenario.get('banco_cai'):
+    if nome == 'confiscar_saida' and cenario.get('banco_cai'):
         raise RuntimeError('network error')
     if nome == 'confiscar_saida':
         return 1000.0
     if nome == 'resolve_member_departure':
         return True
-    if nome == 'zero_player_balance':
-        return 1000.0
     return None
 
 
@@ -83,7 +81,7 @@ async def rodar():
     chamadas.clear(); cenario['banco_cai'] = False
     i, msgs = inter(voltou=True)
     await view._confiscar(i)
-    checar('confiscar_saida' not in chamadas and 'zero_player_balance' not in chamadas,
+    checar('confiscar_saida' not in chamadas,
            f'não confisca de quem voltou ({chamadas})')
     checar(msgs and 'voltou' in msgs[-1], 'explica o motivo')
 

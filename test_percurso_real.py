@@ -561,8 +561,8 @@ def tipo_do_botao(c):
     return re.sub(r'\d+', '#', re.sub(r'[0-9a-f]{32}', '<x>', c['custom_id'])) + '|' + str(c.get('label') or c.get('placeholder') or '')
 
 
-def ja_deu(c):
-    chave = tipo_do_botao(c)
+def ja_deu(c, pergunta=''):
+    chave = tipo_do_botao(c) + pergunta
     vistos[chave] += 1
     return vistos[chave] > VEZES, vistos[chave]
 
@@ -587,12 +587,13 @@ async def clicar_em_tudo(msg_id, quem, nivel=0):
     # resposta do mesmo jeito.
     m = mensagens.get(msg_id)
     botoes = list(interativos(m['components'])) if m else []
+    iguais = ' '.join(tipo_do_botao(c) for c in botoes)
     if len(botoes) > 1:         # a segunda mensagem igual vai de trás para a frente: recusa antes de aprovar
-        iguais = ' '.join(tipo_do_botao(c) for c in botoes)
         vistos[iguais] += 1
         botoes = botoes[::-1] if vistos[iguais] % 2 == 0 else botoes
     for c in botoes:
-        chega, vez = ja_deu(c)
+        # O "Cancelar" do /pagar_saldo não é o do /transferir_saldo, mesmo escrito igual.
+        chega, vez = ja_deu(c, iguais if c.get('label') == '❌ Cancelar' else '')
         if chega or msg_id not in mensagens:
             continue
         rotulo, d = f'clique "{c.get("label") or c.get("placeholder") or c["custom_id"]}"', escolher(c, vez)
@@ -766,7 +767,7 @@ async def percorrer():
             await comando(nome, 'Ana', k)
     for nome in nomes:
         await comando(nome, 'Duda')
-    await passo('rodada de preços', lambda: price_updater.update_prices_once(bot), espera=20)
+    await passo('rodada de preços', lambda: price_updater.update_prices_once(), espera=20)
     await evento_de_voz(ate_o_fim=True)
     await evento_de_voz(ate_o_fim=False)
     await tarefas_automaticas('com dados')
@@ -866,8 +867,8 @@ if os.environ.get('PERCURSO'):
 
 cliques = [p for p in passos if p['passo'].startswith(('clique', 'formulário'))]
 print(f'  {len(passos)} passos: {len(comandos)} comandos, {len(cliques)} cliques e formulários, {len(chamadas)} pedidos ao Discord')
-checar(len(comandos) >= 44 and len(cliques) >= 100,
-       f'o percurso passou pelo bot inteiro: 44 comandos e 100 cliques, ou mais ({len(comandos)} e {len(cliques)})')
+checar(len(comandos) >= 42 and len(cliques) >= 100,
+       f'o percurso passou pelo bot inteiro: 42 comandos e 100 cliques, ou mais ({len(comandos)} e {len(cliques)})')
 
 mudas = [p['passo'] for p in passos for tk in p.get('tokens', ()) if not any(f'/{tk}/callback' in ch['pedido'] for ch in p['chamadas'])]
 checar(not mudas, f'todo comando, clique e formulário teve resposta ({len(mudas)} sem: {mudas[:3]})')
@@ -881,13 +882,8 @@ quebradas = [(p['passo'], t[:80]) for p in passos for ch in p['chamadas'] for t 
 checar(not quebradas, f'ninguém recebeu "erro inesperado" ({len(quebradas)}: {quebradas[:2]})')
 
 # O código que o Discord manda quando a pessoa escolhe a sugestão da lista (T4_BAG).
-for nome in ('/preco item=T4_BAG', '/alerta_preco item=T4_BAG'):
-    p = achar(nome)[0]
-    checar('Bolsa do Adepto' in respostas(p), f'{nome} acha o item da sugestão ({respostas(p)[:80]!r})')
-
-avisos = [t for t in textos([ch['corpo'] for ch in achar('rodada de preços')[0]['chamadas']]) if 'Alerta de preço disparado' in t]
-checar(len(avisos) == 1 and 'Bolsa do Adepto' in avisos[0] and '250,000' in avisos[0] and 'Lymhurst' in avisos[0],
-       f'o alerta criado pela sugestão avisa por mensagem direta quando o preço bate ({len(avisos)} aviso(s): {avisos[:1]})')
+p = achar('/preco item=T4_BAG')[0]
+checar('Bolsa do Adepto' in respostas(p), f'/preco item=T4_BAG acha o item da sugestão ({respostas(p)[:80]!r})')
 
 movs = sql('SELECT p.username, t.type, t.amount, t.description FROM transactions t JOIN players p ON p.discord_id = t.discord_id ORDER BY t.id')
 for nome, saldo, ganho in sql('SELECT username, balance, total_earned FROM players ORDER BY username'):
@@ -902,6 +898,11 @@ transf = [(quem, float(v)) for quem, t, v, _ in movs if t.startswith('transfer')
 checar(transf == [('[NM] Ana', -1000000.0), ('[NM] Bia', 1000000.0)], f'/transferir_saldo: saiu de uma e entrou na outra, uma vez ({transf})')
 pergunta = achar('/transferir_saldo valor=')[0]
 checar('Realizada' not in respostas(pergunta), 'e só depois do clique em "Transferir"')
+pagos = [(quem, t, float(v)) for quem, t, v, _ in movs if t in ('payment', 'withdrawal')]
+checar([(quem, t) for quem, t, _ in pagos] == [('[NM] Bia', 'payment'), ('[NM] Bia', 'withdrawal')] and pagos[0][2] == -1000000,
+       f'/pagar_saldo e /zerar_saldo: uma vez cada, mesmo com clique duplo, e nada quando alguém cancela ({pagos})')
+for nome, feito in (('/pagar_saldo ', 'Pagamento Realizado'), ('/zerar_saldo ', 'Saldo Zerado')):
+    checar(feito not in respostas(achar(nome)[0]), f'{nome.strip()}: o Enter só abre a pergunta')
 
 checar(slots_da_bia == [[3], [3], []], f'/adicionar_no_ping: a Bia entra no slot 3 e continua nele ao reabrir o evento ({slots_da_bia})')
 avisos = [ch['corpo'] for p in achar('/adicionar_no_ping') for ch in p['chamadas'] if ch['pedido'] in escrever_no_topico]

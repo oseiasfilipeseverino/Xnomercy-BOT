@@ -4,7 +4,7 @@ Cog de notificações de energia + logs + broadcast.
 - check_logs (15s): posta logs pendentes no canal de logs do Discord
 - check_broadcast (30s): envia DM em massa para todos, ou só para os cargos
   escolhidos no site; também publica a lista de cargos pro site (10 min)
-- weekly_check (1h): cobrança semanal de energia (segunda 12h BRT)
+- weekly_check (1h): cobrança semanal de energia (segunda 12h BRT), com a data da planilha
 """
 import asyncio
 import contextlib
@@ -18,7 +18,10 @@ import datetime
 import config
 import database
 from energia_membros import membros_guardados, so_membros
-from discord_utils import SEM_MENCOES, sem_derrubar
+from discord_utils import SEM_MENCOES, alertar_financeiro, sem_derrubar
+
+PLANILHA_VALE_DIAS = 7     # planilha de energia mais velha que isto não cobra ninguém (V3-30)
+
 
 def _palavras(nome):
     """'[Vice. Lider] ⚔️TROVOADA' -> {'trovoada'}: sem tags [..] e sem emoji."""
@@ -98,20 +101,35 @@ def _canal_de_logs():
     return r[0] if r and r[0] else ''
 
 
-def _tirar_logs_pendentes(limite=5):
-    """Até `limite` logs do site, já apagados da fila, + o canal de logs."""
+def _logs_pendentes(limite=5):
+    """([(id, texto)], canal de logs): os próximos avisos do site, sem tirar da fila."""
     with _db() as conn:
         c = conn.cursor()
         c.execute('SELECT id, message FROM pending_logs ORDER BY id LIMIT %s', (limite,))
         rows = c.fetchall()
-        if not rows:
-            return [], ''
-        c.execute("SELECT value FROM guild_config WHERE key='channel_logs'")
-        ch_row = c.fetchone()
-        for row in rows:
-            c.execute('DELETE FROM pending_logs WHERE id=%s', (row[0],))
+    return rows, (_canal_de_logs() if rows else '')
+
+
+def _apagar_log(id_):
+    with _db() as conn:
+        conn.cursor().execute('DELETE FROM pending_logs WHERE id=%s', (id_,))
         conn.commit()
-    return rows, (ch_row[0] if ch_row else '')
+
+
+def _planilha_ate():
+    """Até quando vai a última planilha de energia (UTC, como as datas do jogo), ou None.
+
+    Quitação marcada na mão, no site, também vira lançamento, com a hora do clique: não conta."""
+    with _db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT MAX(recorded_at) FROM energy_records WHERE COALESCE(reason, '') NOT LIKE %s "
+                  "AND COALESCE(reason, '') NOT LIKE %s", ('Quitado na mão por %', 'Depositou a energia de %'))
+        return c.fetchone()[0]
+
+
+def _dia_e_hora(quando):
+    """'27/12 às 18h30', em Brasília, de uma data UTC sem fuso."""
+    return (quando - datetime.timedelta(hours=3)).strftime('%d/%m às %Hh%M') if quando else 'a última planilha'
 
 
 def _lista_de_cargos(guild):
@@ -294,11 +312,12 @@ class EnergyNotifications(commands.Cog):
             rows = so_membros(rows, membros_guardados(c, conn))
         return [{'player': r[0], 'debt': abs(r[1])} for r in rows]
 
-    async def _send_notifications(self, message_template, debtors=None):
+    async def _send_notifications(self, message_template, debtors=None, semana=''):
         """Envia DM para cada devedor com a mensagem customizada.
 
         debtors: lista já lida (check_pending lê ANTES de apagar a pendente).
-        Sem ela, lê aqui — e erro de banco sobe pra rotina que chamou."""
+        Sem ela, lê aqui — e erro de banco sobe pra rotina que chamou.
+        semana: a da cobrança semanal; quem já recebeu a dela não recebe de novo."""
         guild = self._get_guild()
         if not guild:
             print('[energy] Guild não encontrada')
@@ -310,8 +329,12 @@ class EnergyNotifications(commands.Cog):
             print('[energy] Nenhum devedor')
             return 0
 
+        ate = _dia_e_hora(await database.run_db(_planilha_ate)) if '{ate}' in message_template else ''
+        ja = await self._ja_cobrados(semana) if semana else set()
         sent = 0
         for d in debtors:
+            if d['player'].lower() in ja:
+                continue
             member = self._find_member(guild, d['player'])
             if not member:
                 print(f'[energy] Membro não encontrado: {d["player"]}')
@@ -319,7 +342,14 @@ class EnergyNotifications(commands.Cog):
             if member.bot:
                 continue
 
-            msg = message_template.replace('{player}', d['player']).replace('{divida}', str(d['debt']))
+            if semana:
+                # Anota ANTES de mandar: se o bot cair bem aqui, uma pessoa fica sem a DM
+                # nesta semana. Na ordem contrária, ela receberia duas.
+                ja.add(d['player'].lower())
+                await database.run_db(_gravar_site_config, 'energy_weekly_enviados',
+                                      json.dumps({'semana': semana, 'quem': sorted(ja)}, ensure_ascii=False))
+            msg = (message_template.replace('{player}', d['player']).replace('{divida}', str(d['debt']))
+                   .replace('{ate}', ate))
             try:
                 await member.send(msg, allowed_mentions=SEM_MENCOES)
                 sent += 1
@@ -362,39 +392,40 @@ class EnergyNotifications(commands.Cog):
     # ── Logs pendentes → canal do Discord (15s) ──────────────────────────────
     @tasks.loop(seconds=15)
     async def check_logs(self):
-        """Verifica logs pendentes e posta no canal de logs do Discord."""
+        """Posta no canal de logs os avisos que o site deixou na fila.
+
+        Só sai da fila o que foi postado (V3-31): a linha era apagada antes, e com o Discord
+        fora na hora o aviso sumia."""
         if self._in_backoff('check_logs'):
             return
         try:
-            rows, log_channel_id = await database.run_db(_tirar_logs_pendentes)
-            self._record_success('check_logs')  # query funcionou — tabela existe e DB está OK
-            if not rows:
-                return
-
-            if not log_channel_id:
-                print('[logs] Canal de logs não configurado')
-                return
-
-            guild = self._get_guild()
-            if not guild:
-                return
-
-            channel = guild.get_channel(int(log_channel_id))
-            if not channel:
-                print(f'[logs] Canal {log_channel_id} não encontrado')
-                return
-
-            for row in rows:
-                try:
-                    await channel.send(row[1], allowed_mentions=SEM_MENCOES)
-                    print(f'[logs] Log postado: {row[1][:50]}...')
-                except Exception as e:
-                    print(f'[logs] Erro ao postar: {e}', file=sys.stderr)
-
+            rows, log_channel_id = await database.run_db(_logs_pendentes)
+            guild = self._get_guild() if rows and log_channel_id else None
+            channel = guild.get_channel(int(log_channel_id)) if guild else None
+            if channel:
+                for id_, texto in rows:
+                    # Postado, mas o banco falhou ao apagar: não posta de novo.
+                    if id_ > self._ultimo_log:
+                        await self._postar_log(channel, texto)
+                        self._ultimo_log = id_
+                    await database.run_db(_apagar_log, id_)
+            self._record_success('check_logs')
         except Exception as e:
             print(f'[logs] Erro check_logs: {e}', file=sys.stderr)
             self._record_failure('check_logs')
             await self._alert_once('check_logs', str(e))
+
+    _ultimo_log = 0      # id do último aviso postado por este processo
+
+    async def _postar_log(self, channel, texto):
+        try:
+            await channel.send(texto, allowed_mentions=SEM_MENCOES)
+            print(f'[logs] Log postado: {texto[:50]}...')
+        except discord.HTTPException as e:
+            if e.status != 400:
+                raise
+            # O Discord não aceita este texto: insistir trancaria os seguintes.
+            print(f'[logs] aviso recusado pelo Discord ({e!r}): {texto[:200]}', file=sys.stderr)
 
     @check_logs.before_loop
     async def before_check_logs(self):
@@ -490,6 +521,27 @@ class EnergyNotifications(commands.Cog):
         await self.bot.wait_until_ready()
 
     # ── Cobrança semanal (segunda 12h BRT) ─────────────────────────────────────
+    async def _planilha_velha(self, ate, semana):
+        """Planilha de mais de 7 dias cobra quem já pagou: espera a nova e avisa a liderança, uma vez."""
+        if datetime.datetime.utcnow() - ate <= datetime.timedelta(days=PLANILHA_VALE_DIAS):
+            return False
+        if await database.run_db(_ler_site_config, 'energy_weekly_parada') != semana:
+            await alertar_financeiro(
+                self._get_guild(), 'Cobrança de energia esperando a planilha',
+                f'A última planilha vai até **{_dia_e_hora(ate)}**. Envie a nova pelo site (Energia) ou pelo app, '
+                'e a cobrança desta semana sai sozinha em até 1 hora. Se não quiser cobrar nesta semana, '
+                'não precisa fazer nada.')
+            await database.run_db(_gravar_site_config, 'energy_weekly_parada', semana)
+        return True
+
+    async def _ja_cobrados(self, semana):
+        """Quem já recebeu a cobrança desta semana, em minúsculas."""
+        try:
+            d = json.loads(await database.run_db(_ler_site_config, 'energy_weekly_enviados') or '{}')
+        except ValueError:
+            return set()
+        return set(d.get('quem') or []) if d.get('semana') == semana else set()
+
     @tasks.loop(hours=1)
     async def weekly_check(self):
         """Toda segunda-feira 12h BRT envia cobrança semanal.
@@ -517,13 +569,18 @@ class EnergyNotifications(commands.Cog):
             if last_sent == week_key:
                 return  # já enviado essa semana
 
+            ate = await database.run_db(_planilha_ate)
+            if ate is None or await self._planilha_velha(ate, week_key):
+                return
+
             msg = (
                 "**Cobrança Semanal de Energia — XnoMercy**\n\n"
-                "Olá {player}, você tem uma dívida de **{divida} energia** com a guild.\n"
-                "Por favor, regularize sua situação o mais breve possível.\n\n"
+                "Olá {player}, você tem uma dívida de **{divida} energia** com a guild, contando até **{ate}**.\n"
+                "Se você depositou depois disso, não precisa fazer nada: a próxima planilha acerta a conta.\n"
+                "Se ainda não depositou, regularize sua situação o mais breve possível.\n\n"
                 "— Liderança XnoMercy"
             )
-            sent = await self._send_notifications(msg)
+            sent = await self._send_notifications(msg, semana=week_key)
 
             await database.run_db(_gravar_site_config, 'energy_weekly_last_sent', week_key)
 

@@ -99,8 +99,8 @@ for proj, raiz in PROJS.items():
 
 if 'site' in PROJS:
     t = (PROJS['site'] / 'rotas' / 'gestao.py').read_text(encoding='utf-8', errors='replace')
-    checar('int(float(request.form.get(' in t,
-           'site/gestao.py: o ajuste manual de saldo trunca o valor do formulario')
+    checar("parse_prata(request.form.get('valor'))" in t and 'int(float(' not in t,
+           'site/gestao.py: o ajuste manual de saldo so aceita prata inteira (parse_prata)')
 
 # ── 3. O detector precisa acusar ──────────────────────────────────────────────
 print('\n-- afericao --')

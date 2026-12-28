@@ -35,7 +35,7 @@ from discord.ext import commands, tasks
 import config
 import cores
 import database
-from discord_utils import DM_FECHADA, SEM_MENCOES, cortar, log_channel, sem_derrubar
+from discord_utils import DM_FECHADA, SEM_MENCOES, caber, cortar, log_channel, sem_derrubar
 from permissions import has_permission
 from view_utils import LoggedModal, LoggedView
 
@@ -372,7 +372,7 @@ def escolher_item(texto, linhas):
     de Íncubo. Mesma regra do site (db.escolher_item)."""
     if not linhas:
         return ('nada', None)
-    alvo = _normal(texto)
+    alvo = _normal(re.sub(r'(?i)(?<!\S)t?[1-8]([.@][0-4])?(?!\S)', '', texto))   # sem o "8.1"
     exatas = [l for l in linhas if alvo in (_normal(l[1]), l[0].lower(), _base_do_item(l[0]).lower())]
     if exatas:
         return ('ok', exatas[0][0])
@@ -660,6 +660,16 @@ def init_tabelas():
         if not c.fetchone():
             c.execute('ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS recusado_em TIMESTAMP')
             c.execute("UPDATE regear_pedidos SET recusado_em=NOW(), lembrete_em=NULL WHERE status='recusado'")
+        # Ticket reaberto recomeça a conta do prazo (V3-10, revisão de 28/12/2026).
+        c.execute("SELECT 1 FROM information_schema.columns WHERE table_name='regear_pedidos' "
+                  "AND column_name='reaberto_em'")
+        if not c.fetchone():
+            c.execute('ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS reaberto_em TIMESTAMP')
+        # Quem aprovou na fila do site (28/12/2026), à espera do laço. O site também cria.
+        c.execute("SELECT 1 FROM information_schema.columns WHERE table_name='regear_pedidos' "
+                  "AND column_name='aprovado_site'")
+        if not c.fetchone():
+            c.execute("ALTER TABLE regear_pedidos ADD COLUMN IF NOT EXISTS aprovado_site TEXT DEFAULT ''")
         # Digitadas que ficaram sem conferir antes de 19/11 à noite (só a build do
         # site era conferida): agora a arma digitada também vale.
         c.execute("UPDATE regear_itens SET conf_estado='pendente' WHERE conf_estado='sem_arma' "
@@ -709,6 +719,8 @@ def set_msg(pid, msg_id):
 
 # Cada troca de estado só acontece se o pedido ainda estiver no estado de
 # origem: dois cliques ao mesmo tempo não aprovam (nem pagam) duas vezes.
+# Todo jeito de sair de 'enviado' apaga a marca do site (aprovado_site): um pedido
+# recusado e reenviado não pode ser aprovado por uma marca antiga.
 
 def enviar(pid):
     return _q("UPDATE regear_pedidos SET status='enviado', motivo_recusa='' "
@@ -719,7 +731,7 @@ def enviar(pid):
 def recusar(pid, motivo):
     # recusado_em e o lembrete zerado: o recusado lembra e fecha como o montando (BUG-R10).
     return _q("UPDATE regear_pedidos SET status='recusado', motivo_recusa=%s, recusado_em=NOW(), "
-              "lembrete_em=NULL WHERE id=%s AND status='enviado'", (motivo, pid),
+              "lembrete_em=NULL, aprovado_site='' WHERE id=%s AND status='enviado'", (motivo, pid),
               fetch='rowcount', commit=True) > 0
 
 
@@ -738,13 +750,23 @@ def concluir_pagos_pelo_site():
     return [dict(zip(_P_CAMPOS, r)) for r in rows or []]
 
 
-def aprovar(pid, aprovador, compras):
-    """Grava a lista de compra de cada item e aprova, numa transação só."""
+def aprovados_pelo_site():
+    """[(pedido, quem)] aprovados na fila do site (Gestão → Regear) e ainda por concluir."""
+    rows = _q('SELECT ' + ', '.join(_P_CAMPOS) + ", aprovado_site FROM regear_pedidos WHERE status='enviado' "
+              "AND COALESCE(aprovado_site, '') <> '' ORDER BY id", fetch='all')
+    return [(dict(zip(_P_CAMPOS, r)), r[-1]) for r in rows or []]
+
+
+def aprovar(pid, aprovador, compras, pelo_site=False):
+    """Grava a lista de compra de cada item e aprova, numa transação só.
+
+    pelo_site: só se a marca do site ainda está lá."""
     conn = database.get_connection()
     try:
         c = conn.cursor()
-        c.execute("UPDATE regear_pedidos SET status='aprovado', aprovado_por=%s, aprovado_em=NOW() "
-                  "WHERE id=%s AND status='enviado'", (aprovador, pid))
+        c.execute("UPDATE regear_pedidos SET status='aprovado', aprovado_por=%s, aprovado_em=NOW(), "
+                  "aprovado_site='' WHERE id=%s AND status='enviado'"
+                  + (" AND COALESCE(aprovado_site, '') <> ''" if pelo_site else ''), (aprovador, pid))
         if c.rowcount == 0:
             conn.rollback()
             return False
@@ -814,7 +836,7 @@ def cancelar_por_canal(channel_id):
     conn = database.get_connection()
     try:
         c = conn.cursor()
-        c.execute("UPDATE regear_pedidos SET status_antes=status, status='cancelado' WHERE channel_id=%s "
+        c.execute("UPDATE regear_pedidos SET status_antes=status, status='cancelado', aprovado_site='' WHERE channel_id=%s "
                   "AND status IN ('montando','enviado','recusado','aprovado') RETURNING id, status_antes",
                   (str(channel_id),))
         r = c.fetchone()
@@ -852,7 +874,8 @@ def restaurar_por_canal(channel_id):
         c.execute('UPDATE regear_itens SET morte_id_antes=NULL WHERE pedido_id=%s', (pid,))
         if presas and status == 'aprovado':
             status = 'enviado'
-        c.execute("UPDATE regear_pedidos SET status=%s, status_antes='' WHERE id=%s", (status, pid))
+        c.execute("UPDATE regear_pedidos SET status=%s, status_antes='', reaberto_em=NOW(), lembrete_em=NULL "
+                  "WHERE id=%s", (status, pid))
         conn.commit()
         return pid, status, presas
     except Exception:
@@ -901,10 +924,11 @@ def pedidos_parados():
     """[(id, channel_id, discord_id, fechar, status)] dos pedidos parados há mais de
     LEMBRAR_HORAS que ainda não foram lembrados ou já passaram do prazo de fechar:
     montando e nunca enviado (conta da abertura) ou recusado e não reenviado
-    (conta da recusa, BUG-R10; antes ficava aberto para sempre e prendia a morte)."""
+    (conta da recusa, BUG-R10; antes ficava aberto para sempre e prendia a morte).
+    Ticket reaberto conta de quando reabriu."""
     rows = _q("SELECT id, channel_id, discord_id, desde < NOW() - make_interval(hours => %s), status "
               "FROM (SELECT id, channel_id, discord_id, status, lembrete_em, "
-              "CASE WHEN status='recusado' THEN recusado_em ELSE created_at END AS desde "
+              "GREATEST(CASE WHEN status='recusado' THEN recusado_em ELSE created_at END, reaberto_em) AS desde "
               "FROM regear_pedidos WHERE status IN ('montando', 'recusado')) p "
               "WHERE desde < NOW() - make_interval(hours => %s) "
               "AND (lembrete_em IS NULL OR desde < NOW() - make_interval(hours => %s))",
@@ -1010,27 +1034,6 @@ STATUS_TXT = {
 
 
 SITE_REGEAR = 'no site, em Gestão → Regear'
-
-
-def caber(linhas, limite, aviso, fim=(), corta_em=lambda linha: bool(linha.strip())):
-    """As linhas que cabem em `limite` caracteres, cortando só em linha inteira
-    onde corta_em(linha) deixa (BUG-R6: antes cortava no meio, sem dizer quanto
-    faltou). Se não couber tudo, termina com aviso(linhas_de_fora) e com `fim`,
-    que nunca sai (o total do pedido)."""
-    linhas, fim = list(linhas), list(fim)
-    tudo = '\n'.join(linhas + fim)
-    if len(tudo) <= limite:
-        return tudo
-    for corte in range(len(linhas) - 1, 0, -1):
-        if not corta_em(linhas[corte]):
-            continue
-        base = linhas[:corte]
-        while base and not base[-1].strip():
-            base.pop()
-        texto = '\n'.join(base + ['', aviso(linhas[corte:])] + fim)
-        if len(texto) <= limite:
-            return texto
-    return cortar(tudo, limite)
 
 
 def _plural(n, um, varios):
@@ -1436,28 +1439,33 @@ class RegearBotao(discord.ui.DynamicItem[discord.ui.Button],
         if not await database.run_db(aprovar, self.pid, deferida.user.display_name, compras):
             await deferida.followup.send('ℹ️ Esse pedido já foi decidido por outra pessoa.', ephemeral=True)
             return
-        await atualizar_carrinho(deferida.channel, self.pid)
-        pedir_lista(deferida.guild)
-        # Avisa o player (antes só recusa e pagamento chamavam ele).
-        await deferida.channel.send(
-            f'✅ <@{pedido["discord_id"]}>, seu regear foi **aprovado** por '
-            f'**{deferida.user.display_name}**! Assim que o pagador colocar no baú, você é avisado.',
-            allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
-        membro = deferida.guild.get_member(int(pedido['discord_id']))
-        if membro:
-            # DM fechada: o aviso no ticket basta.
-            with sem_derrubar('regear aprovado: DM', *DM_FECHADA):
-                await membro.send('✅ Seu regear foi aprovado! Assim que estiver no baú da ilha, '
-                                  'você recebe outro aviso.')
-        await log_channel(deferida.guild,
-                          f'🛡️ Regear #{self.pid} de **{pedido["username"]}** aprovado por '
-                          f'**{deferida.user.display_name}**.')
+        await avisar_aprovado(deferida.channel, deferida.guild, pedido, deferida.user.display_name)
 
     async def _pago(self, deferida, pedido):
         if not await database.run_db(pagar, self.pid, deferida.user.display_name):
             await deferida.followup.send('ℹ️ Esse pedido já foi marcado como pago.', ephemeral=True)
             return
         await avisar_pago(deferida.channel, deferida.guild, pedido, deferida.user.display_name)
+
+
+async def avisar_aprovado(channel, guild, pedido, quem, lista=True):
+    """Tudo que acontece no Discord quando um regear é aprovado — pelo botão do ticket ou
+    pela fila do site. lista=False: quem chama redesenha a lista uma vez no fim."""
+    await atualizar_carrinho(channel, pedido['id'])
+    if lista:
+        pedir_lista(guild)
+    # Avisa o player (antes só recusa e pagamento chamavam ele).
+    await channel.send(
+        f'✅ <@{pedido["discord_id"]}>, seu regear foi **aprovado** por '
+        f'**{quem}**! Assim que o pagador colocar no baú, você é avisado.',
+        allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
+    membro = guild.get_member(int(pedido['discord_id']))
+    if membro:
+        # DM fechada: o aviso no ticket basta.
+        with sem_derrubar('regear aprovado: DM', *DM_FECHADA):
+            await membro.send('✅ Seu regear foi aprovado! Assim que estiver no baú da ilha, '
+                              'você recebe outro aviso.')
+    await log_channel(guild, f'🛡️ Regear #{pedido["id"]} de **{pedido["username"]}** aprovado por **{quem}**.')
 
 
 async def avisar_pago(channel, guild, pedido, quem, lista=True):
@@ -1637,6 +1645,10 @@ class EscolherTier(LoggedView):
 NAO_CONFERIDO = 'Não conferido pela API — conferir pelo print'
 CONFERIDO = 'Conferido pela API ✅'
 NAO_ACHOU_API = 'Morte não achada na API (tentou de novo após 12 h) — conferir pelo print'
+SEM_REGISTRO = ('Personagem sem registro, conferir pelo print. Com /albion_register '
+                '(ou /registrar, pela staff) o bot confere a morte sozinho')
+# O que a conferência diz é sempre uma linha só, a primeira dos avisos.
+DA_CONFERENCIA = (NAO_CONFERIDO, SEM_REGISTRO, NAO_ACHOU_API, CONFERIDO)
 GAMEINFO = 'https://gameinfo.albiononline.com/api/gameinfo'
 BRT = timezone(timedelta(hours=-3))
 RETENTAR_API_FORA = 10        # minutos
@@ -1675,8 +1687,9 @@ def escolher_morte(mortes, arma, desde, ate, usadas):
     return max(boas, key=lambda x: x[0])[1] if boas else None
 
 
-def trocar_aviso(avisos, sai, entra):
-    linhas = [a for a in (avisos or '').splitlines() if a and a != sai and a != entra]
+def trocar_aviso(avisos, entra):
+    """`entra` no lugar do que a conferência dizia antes; os outros avisos ficam."""
+    linhas = [a for a in (avisos or '').splitlines() if a and a not in DA_CONFERENCIA]
     return '\n'.join([entra] + linhas)
 
 
@@ -1693,7 +1706,9 @@ def itens_para_conferir(limite=3):
 
 
 def marcar_conferencia(item_id, estado, minutos=None, tentativas=None, aviso=None):
-    """Grava o resultado de uma tentativa; aviso troca o NAO_CONFERIDO pelo texto final."""
+    """Grava o resultado de uma tentativa. Sem `aviso`, o item continua "não conferido".
+
+    True se o aviso mudou, e aí o pedido precisa ser redesenhado no ticket."""
     conn = database.get_connection()
     try:
         c = conn.cursor()
@@ -1701,14 +1716,14 @@ def marcar_conferencia(item_id, estado, minutos=None, tentativas=None, aviso=Non
         r = c.fetchone()
         if not r:
             return False
-        avisos = trocar_aviso(r[0], NAO_CONFERIDO, aviso) if aviso else r[0]
+        avisos = trocar_aviso(r[0], aviso or NAO_CONFERIDO)
         proxima = 'NULL' if minutos is None else "NOW() + make_interval(mins => %s::int)"
         params = (estado, avisos, r[1] if tentativas is None else tentativas) + \
             (() if minutos is None else (int(minutos),)) + (item_id,)
         c.execute("UPDATE regear_itens SET conf_estado=%s, avisos=%s, conf_tentativas=%s, "
                   "conf_proxima = " + proxima + " WHERE id=%s", params)
         conn.commit()
-        return True
+        return avisos != r[0]
     finally:
         database.release(conn)
 
@@ -1724,7 +1739,7 @@ def marcar_conferido(item_id, morte_id, info):
             return False
         c.execute("UPDATE regear_itens SET morte_id=%s, morte_info=%s, avisos=%s, conf_estado='conferido', "
                   "conf_proxima=NULL WHERE id=%s AND morte_id IS NULL",
-                  (morte_id, info, trocar_aviso(r[0], NAO_CONFERIDO, CONFERIDO), item_id))
+                  (morte_id, info, trocar_aviso(r[0], CONFERIDO), item_id))
         conn.commit()
         return c.rowcount > 0
     except Exception as e:
@@ -1801,8 +1816,9 @@ def conferir_um(item, mortes, situacao, usadas, agora, arma=None):
     if situacao == 'api_fora':
         return ('api_fora', RETENTAR_API_FORA, None, item['tentativas'])
     if situacao == 'sem_vinculo':
-        # O registro não diz qual é o personagem: a staff confere pelo print.
-        return ('aguardando', RETENTAR_SEM_VINCULO, None, item['tentativas'])
+        # O registro não diz qual é o personagem: a staff confere pelo print, e o ticket
+        # diz por quê e como resolver (V3-11). Antes ficava calado para sempre.
+        return ('aguardando', RETENTAR_SEM_VINCULO, SEM_REGISTRO, item['tentativas'])
     if situacao == 'sem_jogador':
         return ('sem_jogador', None, None, item['tentativas'])
     criado = item['criado']
@@ -2066,16 +2082,17 @@ class RegearCog(commands.Cog):
                     info = f"morte {q.astimezone(BRT).strftime('%d/%m %H:%M')} · morto por {killer}"
                     if await database.run_db(marcar_conferido, item['id'], int(m['EventId']), info):
                         usadas_agora.add(int(m['EventId']))
+                        mudou = True
                     else:
                         # Outra build já usou essa morte: conta como não achada.
-                        await database.run_db(marcar_conferencia, item['id'], 'aguardando',
-                                              RETENTAR_NAO_ACHOU, None, 1)
+                        mudou = await database.run_db(marcar_conferencia, item['id'], 'aguardando',
+                                                      RETENTAR_NAO_ACHOU, None, 1)
                         r = ('aguardando',)
                 else:
                     estado, minutos, aviso, tent = r
-                    await database.run_db(marcar_conferencia, item['id'], estado, minutos, tent, aviso)
+                    mudou = await database.run_db(marcar_conferencia, item['id'], estado, minutos, tent, aviso)
                 print(f"[regear] conferência item {item['id']} ({nick or 'sem vínculo no registro'}): {r[0]}")
-                if r[0] in ('conferido', 'nao_achou'):
+                if mudou:
                     mexidos.add((item['channel_id'], item['pedido_id']))
             except Exception as e:
                 print(f"[regear] conferência item {item['id']}: {e!r}", file=sys.stderr)
@@ -2094,6 +2111,7 @@ class RegearCog(commands.Cog):
         lista os pedidos cujo ticket foi fechado ou apagado."""
         await self._limpar_orfaos()
         await self._editados_no_site()
+        await self._aprovados_no_site()
         if self.pagos_no_site.current_loop % 30 == 0:     # a cada ~10 min
             await self._tickets_parados()
         if self.pagos_no_site.current_loop % 15 == 0:     # a cada ~5 min
@@ -2125,6 +2143,30 @@ class RegearCog(commands.Cog):
                 print(f'[regear] aviso do pedido #{pedido["id"]} pago no site: {e!r}', file=sys.stderr)
         if pedidos:
             # Uma vez só, no fim da volta (antes era uma edição por pedido pago).
+            for g in self.bot.guilds:
+                pedir_lista(g)
+
+    async def _aprovados_no_site(self):
+        """Conclui o que foi aprovado na fila do site (28/12/2026). O que der errado fica
+        marcado, e a volta seguinte tenta de novo."""
+        try:
+            pedidos = await database.run_db(aprovados_pelo_site)
+        except Exception as e:
+            print(f'[regear] aprovados pelo site: {e!r}', file=sys.stderr)
+            return
+        aprovou = False
+        for pedido, quem in pedidos:
+            canal = self.bot.get_channel(int(pedido['channel_id']))
+            if canal is None:
+                continue        # ticket apagado: a limpeza de órfãos cancela o pedido
+            try:
+                compras = await calcular_compras(await database.run_db(get_itens, pedido['id']))
+                if await database.run_db(aprovar, pedido['id'], quem, compras, True):
+                    aprovou = True
+                    await avisar_aprovado(canal, canal.guild, pedido, f'{quem} (site)', lista=False)
+            except Exception as e:
+                print(f'[regear] pedido #{pedido["id"]} aprovado no site: {e!r}', file=sys.stderr)
+        if aprovou:
             for g in self.bot.guilds:
                 pedir_lista(g)
 

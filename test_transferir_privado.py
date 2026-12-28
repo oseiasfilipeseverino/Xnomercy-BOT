@@ -45,9 +45,11 @@ SEM_SALDO = ('❌ Saldo insuficiente. Você tem **{}** e tentou transferir **1,0
 NAO_VEIO = object()
 
 
-def editar(msg, content, view):
-    """Edição sem `view` deixa os botões onde estão; só `view=None` tira."""
+def editar(msg, content, view, embed):
+    """Edição sem `view` deixa os botões onde estão; só `view=None` tira. O embed, igual."""
     msg.texto = content
+    if embed is not NAO_VEIO:
+        msg.embed = embed
     if view is not NAO_VEIO:
         msg.view = view
 
@@ -83,11 +85,11 @@ class Comando:
         assert self.respondido, 'followup antes de responder'
         await self._guardar(content, embed, view, ephemeral if self.msgs else self.defer_privado)
 
-    async def edit_original_response(self, *, content=None, view=NAO_VEIO):
+    async def edit_original_response(self, *, content=None, view=NAO_VEIO, embed=NAO_VEIO):
         await asyncio.sleep(0)
         if self.edicao_quebrada:
             raise OSError('Discord fora do ar')
-        editar(self.msgs[0], content, view)
+        editar(self.msgs[0], content, view, embed)
 
 
 class Clique:
@@ -109,9 +111,9 @@ class Clique:
             raise discord.NotFound(types.SimpleNamespace(status=404, reason='Not Found'), 'Unknown interaction')
         self.respondido = True
 
-    async def edit_message(self, *, content=None, view=NAO_VEIO):
+    async def edit_message(self, *, content=None, view=NAO_VEIO, embed=NAO_VEIO):
         await self._responder()
-        editar(self.msg, content, view)
+        editar(self.msg, content, view, embed)
 
     async def defer(self, **kw):
         await self._responder()
@@ -433,6 +435,104 @@ async def tudo():
 
 c = rodar(tudo)
 checar(c.saldo == {'1': 0, '2': 1_000_000} and '**0 prata**' in c.tela, f'dá para transferir o saldo inteiro ({c.saldo})')
+
+print('\n-- /pagar_saldo e /zerar_saldo também perguntam antes (28/12)')
+
+
+class CenaPagar(Cena):
+    """A Ana (1), líder, paga a Bia (2), o Caio (3) e a Duda (4), ou zera os três."""
+
+    def __init__(self, bia=5_000_000, caio=300_000, duda=0, quebra=()):
+        super().__init__(quebra=quebra)
+        self.saldo = {'2': bia, '3': caio, '4': duda}
+        self.alvos = [self.bia, self.membro(3, 'Caio'), self.membro(4, 'Duda')]
+        self.debitos = []
+
+    async def run_db(self, fn, *a):
+        if fn.__name__ == '_resolve_members':
+            return self.alvos, ['Fulano']
+        if fn.__name__ != 'debit_player_balance':
+            return await super().run_db(fn, *a)
+        await asyncio.sleep(0)
+        did, _, valor, extrato = a
+        if self.saldo[did] < valor:
+            return None
+        self.saldo[did] -= valor
+        self.debitos.append((did, valor, *extrato))
+        return float(self.saldo[did])
+
+    async def usar(self, comando, *args):
+        bank.is_financial = lambda u: True
+        bank.database.run_db, bank._log = self.run_db, self._log
+        self.cmd = Comando(self.ana)
+        await getattr(bank.BankCog, comando).callback(bank.BankCog(None), self.cmd, '@todos', *args)
+        return self
+
+    @staticmethod
+    def ler(msg):
+        e = msg.embed
+        return ' '.join([msg.texto or ''] + ([e.title or '', e.description or ''] + [f'{f.name} {f.value}' for f in e.fields] if e else []))
+
+    @property
+    def nada(self):
+        return (self.debitos, self.canal, self.logs, self.dms) == ([], [], [], [])
+
+
+async def pagar(botao=None, antes=None, **kw):
+    cena = await CenaPagar(**kw).usar('pagar_saldo', '200.000', 'poções')
+    cena.nada_antes, cena.pergunta, cena.perguntou = cena.nada, cena.ler(cena.cmd.msgs[0]), list(cena.botoes)
+    cena.saldo.update(antes or {})
+    if botao:
+        await cena.clicar(*botao)
+    return cena
+
+
+async def zerar(botao=None, antes=None, **kw):
+    cena = await CenaPagar(**kw).usar('zerar_saldo')
+    cena.nada_antes, cena.pergunta, cena.perguntou = cena.nada, cena.ler(cena.cmd.msgs[0]), list(cena.botoes)
+    cena.saldo.update(antes or {})
+    if botao:
+        await cena.clicar(*botao)
+    return cena
+
+c = rodar(pagar)
+checar(c.nada_antes and c.cmd.msgs[0].privada and len(c.cmd.msgs) == 1, 'pagar: nada sai antes do clique, e só o líder vê a pergunta')
+checar(all(t in c.pergunta for t in ('Bia', '200,000 prata', '4,800,000 prata', 'Caio', '100,000 prata', '400,000 prata', 'poções')),
+       f'pagar: mostra quem recebe, com quanto fica, o total e o motivo ({c.pergunta!r})')
+checar('Duda' in c.pergunta and 'Fulano' in c.pergunta, 'pagar: e quem não tem saldo ou não foi achado')
+checar(len(c.perguntou) == 2 and 'Pagar' in c.perguntou[0] and 'Cancelar' in c.perguntou[1], f'pagar: dois botões ({c.perguntou})')
+c = rodar(lambda: pagar(['Pagar', 'Pagar']))
+checar(c.debitos == [('2', 200_000, 'payment', 'poções', 'Ana'), ('3', 200_000, 'payment', 'poções', 'Ana')],
+       f'pagar: no clique, uma vez cada, mesmo com dois cliques ({c.debitos})')
+checar(len(c.canal) == 1 and 'Bia' in c.ler(c.canal[0]) and 'Caio' in c.ler(c.canal[0]) and len(c.logs) == 1
+       and [d[0] for d in c.dms] == [2, 3], f'pagar: um anúncio no canal, um log e uma DM para cada ({len(c.canal)}, {len(c.logs)}, {c.dms})')
+checar('Duda' in c.ler(c.canal[0]) if c.canal else False, 'pagar: o anúncio diz quem ficou de fora')
+checar(not c.botoes and c.cmd.msgs[0].embed is None and '400,000 prata' in c.tela, f'pagar: a pergunta vira o resultado ({c.tela!r})')
+c = rodar(lambda: pagar(['Cancelar']))
+checar(c.nada and 'ninguém foi pago' in c.tela.lower() and not c.botoes, f'pagar: cancelar não paga ({c.tela!r})')
+c = rodar(lambda: pagar(['Pagar'], antes={'3': 100}))
+checar([d[0] for d in c.debitos] == ['2'] and c.saldo['3'] == 100 and 'Caio' in c.ler(c.canal[0]),
+       f'pagar: o saldo caiu depois da pergunta: esse não é pago, e o anúncio diz ({c.debitos})')
+c = rodar(lambda: pagar(bia=0, caio=5))
+checar(c.nada and not c.perguntou and c.cmd.msgs[0].privada and 'Caio' in c.pergunta, f'pagar: ninguém tem saldo: não pergunta à toa ({c.pergunta!r})')
+
+c = rodar(zerar)
+checar(c.nada_antes and c.cmd.msgs[0].privada and len(c.perguntou) == 2 and 'Zerar' in c.perguntou[0],
+       f'zerar: pergunta antes, só para o líder ({c.perguntou})')
+checar(all(t in c.pergunta for t in ('Bia', '5,000,000 prata', 'Caio', '300,000 prata', '5,300,000 prata')),
+       f'zerar: mostra o saldo de cada um e o total ({c.pergunta!r})')
+c = rodar(lambda: zerar(['Zerar'], antes={'2': 6_000_000}))
+checar(c.saldo == {'2': 1_000_000, '3': 0, '4': 0}, f'zerar: a prata que entrou depois da pergunta fica ({c.saldo})')
+checar([(d[0], d[1], d[2], d[4]) for d in c.debitos] == [('2', 5_000_000, 'withdrawal', 'Ana'), ('3', 300_000, 'withdrawal', 'Ana')],
+       f'zerar: sai o que a pergunta mostrou, com o nome de quem zerou ({c.debitos})')
+checar(len(c.canal) == 1 and '1,000,000 prata' in c.ler(c.canal[0]) and [d[0] for d in c.dms] == [2, 3],
+       f'zerar: o anúncio mostra com quanto cada um ficou, e a DM vai para quem recebeu ({c.dms})')
+c = rodar(lambda: zerar(bia=0, caio=0))
+checar(c.nada and not c.perguntou and c.cmd.msgs[0].privada, f'zerar: todo mundo já está em zero: não pergunta à toa ({c.pergunta!r})')
+for nome, uso in (('pagar', pagar), ('zerar', zerar)):
+    c = rodar(lambda: uso(quebra=['get_player_balance']))
+    checar(c.nada and not c.perguntou and c.cmd.msgs[0].privada and 'tente de novo' in c.pergunta.lower(),
+           f'{nome}: banco fora ao ler os saldos: nada sai, e diz o que fazer ({c.pergunta!r})')
 
 if falhas:
     print(f'\nFALHOU: {len(falhas)}')

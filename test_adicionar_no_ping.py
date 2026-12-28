@@ -72,7 +72,8 @@ database.get_slot_assignments = lambda ev: [{'slot_number': s, 'discord_id': d, 
                                             for s, (d, n, q) in sorted(vagas.items())]
 database.get_scheduled_event_by_thread = lambda t: EVENTO if t == '50' and not estado.get('encerrado') else None
 database.get_scheduled_event_by_thread_any_status = lambda t: EVENTO if t == '50' else None
-database.set_event_status = lambda ev, s: None
+database.reivindicar_evento = lambda ev, de, para: True
+database.get_scheduled_event, database.ultima_renumeracao = lambda ev: EVENTO, lambda ev: None
 
 
 class Pessoa:
@@ -97,7 +98,7 @@ class Topico(discord.Thread):
             raise discord.Forbidden(types.SimpleNamespace(status=403, reason='Forbidden'), 'sem permissao')
         self.enviadas.append((texto, kw))
 
-    def history(self, limit=1000, oldest_first=True):
+    def history(self, limit=1000, oldest_first=True, after=None):
         async def gen():
             for quem, texto, quando in self.historico:
                 yield types.SimpleNamespace(author=quem, content=texto, created_at=quando)

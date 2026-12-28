@@ -14,6 +14,7 @@ from energia_membros import membros_guardados, so_membros
 import config
 
 BRT_OFFSET = datetime.timedelta(hours=-3)
+ATRASO_MAX = datetime.timedelta(days=2)
 
 
 def fmt(v):
@@ -179,16 +180,14 @@ class WeeklyReportCog(commands.Cog):
     async def weekly_report_task(self):
         """Posta relatório todo domingo às 20h BRT.
 
-        Antes checava só `weekday()==6 and hour==20` — se o bot reiniciasse
-        (deploy, crash) bem durante essa janela de 1h, a semana inteira era
-        pulada sem nenhuma recuperação. Agora calcula o alvo (domingo 20h desta
-        semana) e dispara assim que "now" passar dele, marcando a semana como
-        enviada via site_config — cobre atraso de horas ou dias sem duplicar."""
+        Bot fora nessa hora: manda assim que voltar, até ATRASO_MAX depois. Antes o alvo
+        era o domingo da semana corrente, e na segunda-feira o relatório perdido já não
+        contava (V3-12). A semana enviada fica anotada no banco."""
         try:
             now = datetime.datetime.utcnow() + BRT_OFFSET
-            week_monday = now - datetime.timedelta(days=now.weekday())
-            target = week_monday.replace(hour=20, minute=0, second=0, microsecond=0) + datetime.timedelta(days=6)
-            if now < target:
+            domingo = now - datetime.timedelta(days=(now.weekday() + 1) % 7)     # hoje, se for domingo
+            target = domingo.replace(hour=20, minute=0, second=0, microsecond=0)
+            if not datetime.timedelta(0) <= now - target <= ATRASO_MAX:
                 return
 
             week_key = target.strftime('%Y-%m-%d')

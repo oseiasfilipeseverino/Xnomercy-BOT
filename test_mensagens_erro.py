@@ -46,7 +46,9 @@ NAO_E_ERRO = re.compile(
     # marcador ao lado do dado, botão e nome da lista
     r'⚠️ \{…\}(\n|$)|⚠️ Guild: |^(⛔|⚠️) \{…\}: \*\*|^❌ Recusar$|^🚫 Sem prata|'
     # o resto vem do _apply_member: o test_registro_dono.py roda os três caminhos
-    r'^❌ (<@\{…\}>: o registro na fila falhou|O registro não foi concluído)\. \{…\}$')
+    r'^❌ (<@\{…\}>: o registro na fila falhou|O registro não foi concluído)\. \{…\}$|'
+    # o que fazer vem do por_que_nao_saiu: cada caso é conferido abaixo
+    r'^⚠️ O evento \*\*\{…\}\*\* \(\{…\}\) não saiu no Discord: \{…\}\.\n> \{…\}$')
 ROTULO = {'title', 'name', 'label', 'emoji', 'placeholder'}
 FORA = {'testes_banco.py', 'restaurar_backup.py', 'acerto_divergencias.py'}   # ferramentas, não vão ao Discord
 LOG = {'print', 'log_channel', '_log', '_alert_once'}      # log do servidor e canal de logs
@@ -203,9 +205,21 @@ import main
 import market
 import permissions
 import regear
+import scheduled_events
 import tickets
 import view_utils
 import welcome
+
+
+class RespostaDoDiscord:
+    def __init__(self, status): self.status, self.reason = status, ''
+
+
+print('\n-- evento que não saiu no Discord')
+for erro in (discord.NotFound(RespostaDoDiscord(404), ''), discord.Forbidden(RespostaDoDiscord(403), ''),
+             discord.HTTPException(RespostaDoDiscord(400), ''), RuntimeError('fora do ar')):
+    motivo, saida = scheduled_events.por_que_nao_saiu(erro)
+    checar(motivo and ORIENTA.search(saida), f'{type(erro).__name__}: {motivo}. {saida}')
 
 
 class ConexaoQueCai:
@@ -256,7 +270,6 @@ def usar(cog, comando, *a):
 print('\n-- banco fora: a resposta não diz que a coisa não existe')
 database.get_connection, database.release = ConexaoQueCai, lambda c: None
 permissions.has_permission = tickets.is_financial = welcome.is_financial = lambda *a: True
-abaixo = discord.app_commands.Choice(name='Abaixo de', value='below')
 NEGA = re.compile(r'nenhum|não encontrad|não tem alerta|sem preço|não existe|criado', re.I)
 
 
@@ -266,8 +279,6 @@ def com_banco_fora(cog, comando, *a):
            f'/{comando}: diz que falhou e o que fazer ({lido!r})')
     checar('network error 42' in log, f'/{comando}: o erro técnico sai no log de erros')
 for caso in ((bank.BankCog, 'saldos'), (market.MarketCog, 'preco', 'Espada'),
-             (market.MarketCog, 'alerta_preco', 'Espada', 1000, abaixo),
-             (market.MarketCog, 'meus_alertas'), (market.MarketCog, 'remover_alerta', 7),
              (tickets.TicketsCog, 'arquivar'), (welcome.WelcomeCog, 'ver_permissoes')):
     com_banco_fora(*caso)
 with contextlib.redirect_stderr(io.StringIO()):
@@ -276,7 +287,6 @@ checar(sugestoes == [], f'a lista de sugestões fica vazia, sem quebrar ({sugest
 print('   o banco cai depois de achar o item:')
 market._search_items = lambda *a, **k: [('T8_2H_SWORD', 'Espada', 8)]
 com_banco_fora(market.MarketCog, 'preco', 'Espada')
-com_banco_fora(market.MarketCog, 'alerta_preco', 'Espada', 1000, abaixo)
 
 print('\n-- comando ou botão que quebra no meio')
 for ja_respondeu in (False, True):

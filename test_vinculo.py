@@ -182,7 +182,8 @@ async def advertencia_fila():
     bia1, bia2 = Pessoa(3, '[NM] Bia'), Pessoa(4, 'Bia')
     fechados = []
     AD.config.get_home_guild = lambda bot: servidor(bia1, bia2)
-    AD._tirar_da_fila = lambda: (7, 'Bia', 'faltou', 'fila', [])
+    AD._criar_tabelas = lambda: None
+    AD._tirar_da_fila = lambda: (7, {'Bia': ''}, 'faltou', 'fila', [])
     AD._fechar_pedido = lambda i, resumo: fechados.append(resumo)
     await AD.AdvertenciasCog.checar_fila.coro(cog_ad)
     checar(not bia1.dms and not bia2.dms, 'na fila ninguém responde: não manda para nenhuma das duas')
@@ -252,8 +253,8 @@ async def regear():
     checar(buscas == ['Ana'], f'procura as mortes do personagem do registro, não do apelido ({buscas})')
     checar(gravado[:1] == [(1, 'conferido')], f'e confere a build ({gravado})')
     est, mins, tent, aviso = gravado[1][1:]
-    checar(est in ('pendente', 'api_fora', 'aguardando') and mins and tent == 0 and aviso is None,
-           f'sem vínculo fica para a staff conferir pelo print, e tenta de novo mais tarde ({gravado[1]})')
+    checar(est in ('pendente', 'api_fora', 'aguardando') and mins and tent == 0 and aviso == R.SEM_REGISTRO,
+           f'sem vínculo fica para a staff conferir pelo print, diz por quê, e tenta de novo mais tarde ({gravado[1]})')
 
 
 # ── 4. "-13 @Fulano" nos eventos ─────────────────────────────────────────────

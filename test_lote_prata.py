@@ -25,7 +25,7 @@ def checar(cond, label):
 import database
 import bank
 
-saldos = {}
+saldos = {'3': 5000}
 quebra_em = {'3'}
 
 
@@ -34,7 +34,7 @@ async def run_db(fn, *args):
     if nome == '_resolve_members':
         return [Membro(i) for i in ('1', '2', '3', '4')], ['Fulano']
     did = args[0] if args else None
-    if nome in ('update_player_balance', 'debit_player_balance', 'zero_player_balance') and did in quebra_em:
+    if nome in ('update_player_balance', 'debit_player_balance') and did in quebra_em:
         raise RuntimeError('network error')
     if nome == 'update_player_balance':
         saldos[did] = saldos.get(did, 0) + args[2]
@@ -42,9 +42,8 @@ async def run_db(fn, *args):
     if nome == 'debit_player_balance':
         saldos[did] = saldos.get(did, 0) - args[2]
         return saldos[did]
-    if nome == 'zero_player_balance':
-        old, saldos[did] = saldos.get(did, 0), 0
-        return old
+    if nome == 'get_player_balance':
+        return float(saldos.get(did, 0))
     if nome == 'get_player_balance_display':
         return (did, saldos.get(did, 0))
     return None
@@ -75,7 +74,9 @@ bank.enviar_embed = enviar
 
 class Follow:
     def __init__(self): self.msgs = []
-    async def send(self, t=None, **kw): self.msgs.append(t)
+    async def send(self, t=None, **kw):
+        self.msgs.append(t)
+        self.view = kw.get('view')
 
 
 async def defer(**kw): pass
@@ -83,7 +84,7 @@ async def defer(**kw): pass
 
 def inter():
     return types.SimpleNamespace(user=types.SimpleNamespace(display_name='Lider'), guild=None,
-                                 response=types.SimpleNamespace(defer=defer), followup=Follow())
+                                 response=types.SimpleNamespace(defer=defer), followup=Follow(), edit_original_response=nada)
 
 
 def texto(embed):
@@ -101,6 +102,8 @@ async def rodar():
         cmd = getattr(cog, nome)
         try:
             await cmd.callback(cog, i, *args)
+            if nome != 'adicionar_saldo':       # estes perguntam antes: a prata sai no clique
+                await i.followup.view.children[0].callback(types.SimpleNamespace(response=types.SimpleNamespace(edit_message=nada)))
             escapou = None
         except Exception as e:
             escapou = e

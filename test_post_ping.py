@@ -22,6 +22,7 @@ def checar(cond, label):
     print(f'  {"ok  " if cond else "FALHA"}  {label}')
 
 
+import discord
 import database
 import scheduled_events as se
 
@@ -29,8 +30,13 @@ status = []
 
 
 async def run_db(fn, *args):
-    if fn.__name__ == 'set_event_status':
-        status.append(args[1])
+    if fn.__name__ == 'guardar_post_do_evento':
+        estado = 'waiting' if len(args) > 2 else 'posting'
+        status.extend(['waiting'] * (len(args) > 2))
+        return estado
+    if fn.__name__ == 'reivindicar_evento':
+        status.append(args[2])
+        return True
     return None
 
 database.run_db = run_db
@@ -63,12 +69,17 @@ class Canal:
         self.enviadas.append((content, allowed_mentions, m))
         return m
 
+    async def fetch_message(self, i):
+        return self.enviadas[-1][2]
+
 
 def cog_com(canal):
-    bot = types.SimpleNamespace(get_channel=lambda i: canal)
+    async def fetch_channel(i):
+        raise discord.NotFound(types.SimpleNamespace(status=404, reason='x'), 'x')
+    bot = types.SimpleNamespace(get_channel=lambda i: canal if i == 1 else None, fetch_channel=fetch_channel)
     cog = se.ScheduledEventsCog.__new__(se.ScheduledEventsCog)
     cog.bot = bot
-    cog._pings_saidos = {}
+    cog._tentativas, cog._estados_devidos = {}, {}
     cog._emojis_armas = lambda: {}
     return cog
 

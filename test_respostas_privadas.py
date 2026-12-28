@@ -220,15 +220,16 @@ bank._log = nada
 pago = membro(7, 'Beltrano')
 
 
-def pagar(debito):
+def pagar(saldo):
     banco.clear()
-    banco.update(_resolve_members=([pago], []), debit_player_balance=debito, fmt_saldo='10')
+    banco.update(_resolve_members=([pago], []), get_player_balance=saldo)
     it = Interacao(user=membro(), guild=types.SimpleNamespace(id=1))
     rodar(bank.BankCog.pagar_saldo.callback(cog_bank, it, '<@7>', '1000', 'teste'))
     return it
 
-so_privadas(pagar(None), 'saldo insuficiente para todos')
-so_privadas(pagar(RuntimeError('banco fora')), 'falha de banco em todos (ninguém foi pago)')
+so_privadas(pagar(10.0), 'saldo insuficiente para todos')
+so_privadas(pagar(5000.0), 'a pergunta antes de pagar')
+so_privadas(pagar(RuntimeError('banco fora')), 'banco fora ao ler os saldos (ninguém foi pago)')
 
 # ── /preco ────────────────────────────────────────────────────────────────────
 print('\n-- /preco')

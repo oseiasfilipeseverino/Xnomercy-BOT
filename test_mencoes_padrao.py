@@ -56,7 +56,7 @@ def postar(ping_type, ping_role_id=''):
     enviados = []
 
     async def run_db(fn, *a):
-        return None
+        return 'posting' if fn.__name__ == 'guardar_post_do_evento' else None
 
     async def criar_topico(**k):
         async def send(*a, **k):
@@ -68,7 +68,7 @@ def postar(ping_type, ping_role_id=''):
         return types.SimpleNamespace(id=8, create_thread=criar_topico)
     cog = se.ScheduledEventsCog.__new__(se.ScheduledEventsCog)
     cog.bot = types.SimpleNamespace(get_channel=lambda i: types.SimpleNamespace(send=enviar))
-    cog._pings_saidos, cog._emojis_armas = {}, lambda: {}
+    cog._tentativas, cog._estados_devidos, cog._emojis_armas = {}, {}, lambda: {}
     antes, database.run_db = database.run_db, run_db
     try:
         asyncio.run(cog._post_event({

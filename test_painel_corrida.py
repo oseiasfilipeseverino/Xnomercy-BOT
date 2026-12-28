@@ -34,7 +34,7 @@ async def run_db(fn, *a, **kw):
 
 
 database.run_db = run_db
-database.get_scheduled_event = lambda eid: {'id': eid, 'message_id': '1', 'channel_id': '2'}
+database.get_scheduled_event = lambda eid: {'id': eid, 'message_id': '1', 'channel_id': '2', 'title': 'CTA', 'scheduled_time': '2026-10-15T20:00'}
 database.get_slot_assignments = lambda eid: [] if banco['vaga5'] is None else [{'slot_number': 5, 'username': banco['vaga5']}]
 se.build_embed = lambda event, assignments, *_: [a['username'] for a in assignments] or ['Vazio']
 
@@ -43,6 +43,8 @@ chamadas = [0]
 
 
 class Msg:
+    content = '@everyone CTA'
+
     async def edit(self, embed=None, **kw):
         edicoes.append(embed)
 

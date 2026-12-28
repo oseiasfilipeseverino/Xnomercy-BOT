@@ -47,7 +47,7 @@ async def on_command_error(ctx, error):
 
 # Kill Feed (killfeed.py) DESLIGADO em 18/10/2026 a pedido do Oseias. O codigo, o canal
 # e o estado (config 'killfeed_estado') ficam; pra religar, e' so voltar 'killfeed' pra lista.
-COGS = ['tickets', 'regear', 'events', 'bank', 'members', 'welcome', 'setup', 'scheduled_events', 'energy_notifications', 'weekly_report', 'auto_purge', 'market', 'help_cmd', 'albion_register', 'site_splits', 'conciliacao', 'backup', 'vigia', 'advertencias']
+COGS = ['tickets', 'regear', 'events', 'bank', 'members', 'welcome', 'setup', 'scheduled_events', 'energy_notifications', 'weekly_report', 'auto_purge', 'market', 'help_cmd', 'albion_register', 'site_splits', 'conciliacao', 'backup', 'vigia', 'advertencias', 'chamada']
 
 @bot.event
 async def on_message(message):
@@ -83,16 +83,16 @@ async def _registrar_comandos() -> bool:
 
         # Comando guild-scoped nunca aparece em DM, não importa o allowed_contexts do
         # comando — só comando sincronizado GLOBALMENTE pode. Por isso, além da cópia
-        # de sempre pro servidor principal (acima), sincroniza GLOBALMENTE só os 4
-        # comandos de mercado (marcados allowed_contexts(dms=True) em market.py) —
-        # os únicos que o usuário pediu pra funcionar em conversa privada com o bot.
+        # de sempre pro servidor principal (acima), sincroniza GLOBALMENTE só o
+        # /preco (marcado allowed_contexts(dms=True) em market.py) — o único que o
+        # usuário pediu pra funcionar em conversa privada com o bot.
         # Remove os outros do bucket global temporariamente pra não vazar comando
         # administrativo (ex: /depositar_evento) pra fora do servidor autorizado —
         # exatamente o problema que a sincronização por guild (acima) já evita —
         # e devolve todos ao bucket depois, pra não bagunçar o próximo on_ready
         # (reconexão) que depende do bucket completo pra copiar de novo pro servidor.
         try:
-            DM_COMMANDS = {'preco', 'alerta_preco', 'meus_alertas', 'remover_alerta'}
+            DM_COMMANDS = {'preco'}
             all_global = list(bot.tree.get_commands())
             removed = [c for c in all_global if c.name not in DM_COMMANDS]
             for c in removed:
@@ -135,7 +135,7 @@ async def on_ready():
 
     if not _price_updater_started:
         _price_updater_started = True
-        asyncio.create_task(start_price_updater(bot))  # bot: alertas de preço mandam DM
+        asyncio.create_task(start_price_updater())
         print('✅  Price updater iniciado (atualiza a cada 30min)')
 
     # Trava própria: on_ready roda de novo a cada reconexão, e sem isto cada

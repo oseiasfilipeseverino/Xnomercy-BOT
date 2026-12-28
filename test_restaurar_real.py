@@ -135,6 +135,24 @@ checar(voltaram == {t: q('orig_bk', 'SELECT count(*) FROM ' + t)[0][0] for t in 
        f'regear, advertências e a fila de registro voltam ({voltaram})')
 checar(q('dest_bk', 'SELECT password_hash FROM app_users')[0][0] == '!', 'login volta bloqueado')
 
+print('\n-- cópia antiga, com uma tabela que nenhum código cria mais (V3-02)')
+antiga = json.loads(json.dumps(doc))
+antiga['tabelas']['albion_guild_members'] = {'colunas': ['albion_id', 'name'], 'linhas': [['a1', 'Ana'], ['b2', 'Bia']]}
+arq_antiga = pasta / 'antiga.json.gz'
+arq_antiga.write_bytes(gzip.compress(json.dumps(antiga, ensure_ascii=False).encode('utf-8')))
+criar('dest_antigo')
+p2 = rodar('dest_antigo', arq_antiga)
+checar(p2.returncode == 0 and 'Pronto' in p2.stdout, f'cópia antiga volta num banco novo ({(p2.stdout + p2.stderr)[-200:]})')
+checar(float(q('dest_antigo', 'SELECT COALESCE(SUM(balance), 0) FROM players')[0][0]) == 123457785.5, 'com os saldos certos')
+checar('albion_guild_members' in p2.stdout and '2 linha' in p2.stdout, 'e avisa o que ficou de fora')
+antiga['tabelas']['tabela_misteriosa'] = {'colunas': ['x'], 'linhas': [[1]]}
+arq_antiga.write_bytes(gzip.compress(json.dumps(antiga, ensure_ascii=False).encode('utf-8')))
+criar('dest_misterio')
+p2 = rodar('dest_misterio', arq_antiga)
+checar(p2.returncode != 0 and 'faltam no destino: tabela_misteriosa' in p2.stdout + p2.stderr,
+       'tabela que ele não conhece continua parando a restauração')
+checar(q('dest_misterio', 'SELECT count(*) FROM players')[0][0] == 0, 'sem gravar nada')
+
 print('\n-- o que estava na fila não dispara')
 checar(q('dest_bk', "SELECT value FROM site_config WHERE key='broadcast_pending'")[0][0] == '', 'mensagem em massa antiga não reenvia')
 est = dict(q('dest_bk', 'SELECT title, status FROM scheduled_events'))

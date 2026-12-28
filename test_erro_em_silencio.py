@@ -165,22 +165,16 @@ checar(resposta.feito == ['send'], 'erro num botão: e a pessoa recebe a respost
 r, err = erro_no_botao(coisa(CLIQUE_VENCIDO))
 checar(r is None and 'clique vencido' in err, 'erro num botão: a resposta que não chegou também aparece')
 
-# /pagar_saldo de quem não tem saldo, com o banco caindo na hora de ler o saldo.
-ditas = []
-
-
-async def anotar(interaction, texto):
-    ditas.append(texto)
-
-
+# /pagar_saldo com o banco caindo na hora de ler o saldo: nada sai, e o motivo aparece.
 async def cem(interaction, valor):
     return 100
-bank.is_financial, bank._ler_valor, bank.so_para_quem_pediu = (lambda m: True), cem, anotar
-banco.update(_resolve_members=([types.SimpleNamespace(id=5, display_name='Ana')], []), debit_player_balance=None, fmt_saldo=REDE)
-lider = types.SimpleNamespace(guild=None, user=types.SimpleNamespace(display_name='Bia'), response=types.SimpleNamespace(defer=nada))
+bank.is_financial, bank._ler_valor = (lambda m: True), cem
+banco.update(_resolve_members=([types.SimpleNamespace(id=5, display_name='Ana')], []), get_player_balance=REDE)
+lider = types.SimpleNamespace(guild=None, user=types.SimpleNamespace(display_name='Bia'), response=types.SimpleNamespace(defer=nada),
+                              followup=coisa())
 r, err = rodar(lambda: bank.BankCog.pagar_saldo.callback(None, lider, '@Ana', '100', ''))
-checar(ditas and 'Ana (tem só ?)' in ditas[0], f'pagar: sem conseguir ler o saldo, a resposta sai com "?" ({ditas or r!r})')
-checar('a rede caiu' in err, f'pagar: e o motivo do "?" aparece ({err!r})')
+checar(r is None and lider.followup.feito == ['send'], f'pagar: sem conseguir ler o saldo, a pessoa é avisada ({lider.followup.feito}, {r!r})')
+checar('a rede caiu' in err, f'pagar: e o motivo aparece ({err!r})')
 
 
 class Conexao:
@@ -200,7 +194,6 @@ class Conexao:
 caida, resposta_aodp = Conexao(), [{'item_id': 'T4_X', 'city': 'Caerleon', 'quality': 1, 'sell_price_min': 10}]
 price_updater.ALL_ITEMS[:] = ['T4_X']
 price_updater._get_conn, price_updater._get_demand_items = (lambda: caida), (lambda limit=200: [])
-price_updater._get_active_alerts = lambda: []
 price_updater._session = types.SimpleNamespace(
     get=lambda u, timeout=15: types.SimpleNamespace(ok=True, status_code=200, json=lambda: resposta_aodp))
 r, err = rodar(price_updater.update_prices_once)

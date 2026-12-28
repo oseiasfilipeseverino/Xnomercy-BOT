@@ -10,12 +10,13 @@ import asyncio
 import json
 import discord
 import sys
+import textwrap
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone, timedelta
 
 import database
-from discord_utils import (SEM_MENCOES, mencoes_do_ping, cortar, add_lista, sem_derrubar,
+from discord_utils import (SEM_MENCOES, mencoes_do_ping, recusado, cortar, add_lista, sem_derrubar, log_channel,
                            so_para_quem_pediu, BANCO_FORA, DM_FECHADA, LIM_TITULO, LIM_DESCRICAO, LIM_CAMPO)
 from permissions import can_manage_events, SO_PUXADOR
 import config
@@ -34,6 +35,29 @@ SUFIXO_TOPICO = " -- Inscrições"
 # Teto de pings por evento quando o post falha depois de pingar: a partir daí
 # as novas tentativas saem sem ping.
 MAX_PINGS_POST = 1
+# Post ou exclusão que não vai: recusa do Discord (canal apagado, sem permissão, texto que
+# ele não aceita) não se resolve sozinha, e em 1 minuto o bot desiste e avisa quem criou.
+# Queda passa: ele insiste por meia hora ou mais. Uma tentativa a cada 10 s.
+TENTATIVAS_RECUSADO = 6
+TENTATIVAS_FORA = 180
+# O nome do tópico só pode mudar 2 vezes em 10 minutos. Na terceira, o discord.py ficaria
+# parado até o prazo passar: melhor o nome velho do que a fila presa.
+ESPERA_DO_NOME = 20
+VAGAS_MUDARAM = "As vagas deste evento acabaram de mudar, e o slot **{}** não existe mais."
+
+
+def por_que_nao_saiu(erro):
+    """(motivo, o que fazer) de um evento que o bot não conseguiu postar."""
+    if isinstance(erro, (discord.NotFound, ValueError, TypeError)):
+        return 'o canal escolhido não existe mais', 'Crie o evento de novo em outro canal.'
+    if isinstance(erro, discord.Forbidden):
+        return ('o bot não tem permissão no canal',
+                'Dê ao bot permissão de ver o canal, mandar mensagem e criar tópico. '
+                'Depois clique em **Reabrir** no evento, na aba Finalizados do site.')
+    if recusado(erro):
+        return 'o Discord recusou a mensagem', 'Confira o título, a descrição e a imagem, e crie o evento de novo.'
+    return ('o Discord ou o banco ficou fora do ar',
+            'Quando voltar, clique em **Reabrir** no evento, na aba Finalizados do site.')
 
 
 def nome_do_topico(titulo):
@@ -86,21 +110,38 @@ def pode_organizar(event, autor):
             or (hasattr(autor, "roles") and can_manage_events(autor)))
 
 
+def inicio_do_evento(event):
+    """A hora marcada, em Brasília. Data que não dá para ler levanta erro."""
+    dt = datetime.fromisoformat(event["scheduled_time"])
+    return (dt if dt.tzinfo else dt.replace(tzinfo=BRT)).astimezone(BRT)
+
+
+def hora_do_evento(event):
+    try:
+        dt = inicio_do_evento(event)
+        return f"{dt:%d/%m/%Y} às {dt:%H:%M} BRT"
+    except Exception as e:
+        print(f'[hora do evento] {e!r}', file=sys.stderr)
+        return str(event["scheduled_time"])
+
+
+_PING = re.compile(r'(?:(?:@everyone|@here|<@&\d+>)\s*)*')
+
+
+def primeira_linha(event, ping):
+    """O texto da mensagem do evento, acima do painel.
+
+    Menção escrita no título vira texto: o allowed_mentions do envio libera o TIPO de
+    ping, e num evento com ping de cargo o <@&outro cargo> do título pingava também
+    (SEG-17, revisão de 12/2026)."""
+    return f'{ping} {discord.utils.escape_mentions(event["title"])} -- {hora_do_evento(event)}'.strip()
+
+
 def build_embed(event, assignments, emojis=None):
     slots      = nomes_dos_slots(event)
     assign_map = {a["slot_number"]: a["username"] for a in assignments}
     filled     = len(assign_map)
     total      = len(slots)
-
-    try:
-        dt = datetime.fromisoformat(event["scheduled_time"])
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=BRT)
-        dt = dt.astimezone(BRT)
-        time_str = f"{dt:%d/%m/%Y} às {dt:%H:%M} BRT"
-    except Exception as e:
-        print(f'[hora do evento] {e!r}', file=sys.stderr)
-        time_str = str(event["scheduled_time"])
 
     embed = discord.Embed(
         title=cortar("Evento: " + event["title"], LIM_TITULO),
@@ -113,7 +154,7 @@ def build_embed(event, assignments, emojis=None):
         # INTEIRO e o evento nunca aparecia pra guild se inscrever.
         embed.description = cortar("📍 " + event["description"], LIM_DESCRICAO)
 
-    embed.add_field(name="Horário", value=time_str, inline=True)
+    embed.add_field(name="Horário", value=hora_do_evento(event), inline=True)
     embed.add_field(name="Slots", value=str(filled) + "/" + str(total), inline=True)
     embed.add_field(name="\u200b", value="\u200b", inline=True)
     # As instrucoes saem daqui de proposito — ficam so na 1a mensagem do topico
@@ -187,7 +228,8 @@ class ScheduledEventsCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self._paineis_sumidos = set()   # ver _update_embed
-        self._pings_saidos = {}          # evento -> quantas vezes o ping saiu, ver _post_event
+        self._tentativas = {}            # evento -> pings que saíram e falhas, ver _contar_falha
+        self._estados_devidos = {}       # evento -> (de, para) que o banco fora impediu, ver _trocar_estado
         self._travas_painel = {}         # evento -> asyncio.Lock, ver _update_embed
         self._redesenho_na_fila = set()  # evento com alguem esperando a trava, idem
         self._paineis_conferidos = False # ver _conferir_paineis_depois_do_deploy
@@ -196,6 +238,7 @@ class ScheduledEventsCog(commands.Cog):
         self.notification_task.start()
         self.reopen_pending_task.start()
         self.delete_pending_task.start()
+        self.edit_pending_task.start()
 
     def _emojis_armas(self):
         """{nome da arma: '<:Nome:id>'} dos emojis de arma que existem no servidor.
@@ -215,6 +258,7 @@ class ScheduledEventsCog(commands.Cog):
         self.notification_task.cancel()
         self.reopen_pending_task.cancel()
         self.delete_pending_task.cancel()
+        self.edit_pending_task.cancel()
 
     # ── Conferencia de quem fechou ────────────────────────────────────────────
     @app_commands.command(
@@ -361,6 +405,8 @@ class ScheduledEventsCog(commands.Cog):
                     f'`-{atual}` aqui no tópico e use o comando de novo.')
         if result == "already_taken":
             return f'❌ O slot **{num}** já está ocupado. Escolha outro da lista.'
+        if result == "sem_slot":
+            return '❌ ' + VAGAS_MUDARAM.format(num) + ' Escolha outro da lista.'
         if result != "ok":
             return '❌ Não consegui registrar agora (falha no banco). Tente de novo em instantes.'
 
@@ -383,6 +429,9 @@ class ScheduledEventsCog(commands.Cog):
     @tasks.loop(seconds=10)
     async def post_pending_task(self):
         try:
+            for event_id, (de, para) in list(self._estados_devidos.items()):
+                await database.run_db(database.reivindicar_evento, event_id, de, para)
+                self._estados_devidos.pop(event_id, None)
             pending = await database.run_db(database.get_pending_post_events)
             for event in pending:
                 # ╔══════════════════════════════════════════════════════════╗
@@ -432,6 +481,110 @@ class ScheduledEventsCog(commands.Cog):
     async def before_delete(self):
         await self.bot.wait_until_ready()
 
+    # ── Task: leva ao Discord o que foi editado no site ───────────────────────
+    @tasks.loop(seconds=10)
+    async def edit_pending_task(self):
+        try:
+            for edicao in await database.run_db(database.get_edicoes_pendentes):
+                await self._levar_edicao(edicao)
+        except Exception as e:
+            print("[scheduled_events] Erro edit_pending_task: " + repr(e), file=sys.stderr)
+
+    @edit_pending_task.before_loop
+    async def before_edit(self):
+        await self.bot.wait_until_ready()
+
+    async def _levar_edicao(self, edicao):
+        """Redesenha a mensagem do evento e conta no tópico o que mudou (C-02)."""
+        event_id, chave = edicao["event_id"], ("edicao", edicao["id"])
+        try:
+            async with self._travas_painel.setdefault(event_id, asyncio.Lock()):
+                await self._desenhar_painel(event_id)
+            # Marcada ANTES do aviso, como nas outras filas: se o bot cair no meio, o tópico
+            # não é pingado de novo a cada 10 s.
+            if await database.run_db(database.marcar_edicao, edicao["id"], True):
+                await self._avisar_edicao(edicao, self._tentativas.setdefault(chave, {}))
+            self._tentativas.pop(chave, None)
+        except Exception as e:
+            print(f"[edicao] evento {event_id}: {e!r}", file=sys.stderr)
+            desiste = self._contar_falha(chave, e)
+            await database.run_db(database.marcar_edicao, edicao["id"], desiste)
+            if desiste:
+                self._tentativas.pop(chave, None)
+                event = await database.run_db(database.get_scheduled_event, event_id) or {"title": "?"}
+                await log_channel(config.get_home_guild(self.bot),
+                                  f'⚠️ O evento **{event["title"]}** mudou no site, mas o Discord não me deixou '
+                                  'atualizar a mensagem ou avisar no tópico. Avise quem está inscrito.')
+
+    async def _avisar_edicao(self, edicao, andamento):
+        """`andamento["partes"]`: quantas mensagens deste aviso já saíram, para não repetir."""
+        event  = await anexar_imagem(await database.run_db(database.get_scheduled_event, edicao["event_id"]))
+        topico = (self.bot.get_channel(int(event["thread_id"]))
+                  or await self.bot.fetch_channel(int(event["thread_id"])))
+        ids    = [i for i in edicao["avisar"].split(",") if i]
+        partes = textwrap.wrap(edicao["aviso"], 2000, replace_whitespace=False, break_on_hyphens=False)
+        for n in range(andamento.get("partes", 0), len(partes)):
+            extra = {}
+            if edicao["imagem"] and event.get("imagem_url") and n == len(partes) - 1:
+                extra["embed"] = discord.Embed(color=cores.OURO).set_image(url=event["imagem_url"])
+            quem = [discord.Object(int(i)) for i in ids if f"<@{i}>" in partes[n]]
+            await topico.send(partes[n], **extra,
+                              allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=quem))
+            andamento["partes"] = n + 1
+        # Depois do aviso: tópico parado há um dia está arquivado, e quem o reabre é a mensagem.
+        nome = nome_do_topico(event["title"])
+        if topico.name != nome:
+            with sem_derrubar(f"nome do tópico do evento {event['id']}"):
+                await asyncio.wait_for(topico.edit(name=nome), ESPERA_DO_NOME)
+
+    async def _trocar_estado(self, event_id, de, para):
+        """Troca o estado do evento SÓ se ele ainda for `de`; True se trocou.
+
+        Quem clicou em Cancelar ou Apagar no site enquanto o bot trabalhava ganha dele
+        (V3-05). Com o banco fora, a troca fica anotada e a próxima volta tenta de novo:
+        antes o evento ficava preso no meio do caminho até o bot reiniciar."""
+        try:
+            return await database.run_db(database.reivindicar_evento, event_id, de, para)
+        except Exception as e:
+            print(f"[scheduled_events] evento {event_id}: {de} -> {para} fica para a próxima volta: {e!r}", file=sys.stderr)
+            self._estados_devidos[event_id] = (de, para)
+            return False
+
+    def _contar_falha(self, event_id, erro):
+        """Mais uma falha deste evento. True quando já não vale insistir."""
+        t = self._tentativas.setdefault(event_id, {})
+        tipo, limite = ("recusado", TENTATIVAS_RECUSADO) if recusado(erro) else ("fora", TENTATIVAS_FORA)
+        t[tipo] = t.get(tipo, 0) + 1
+        return t[tipo] >= limite
+
+    async def _apagar_do_discord(self, event):
+        """Apaga o tópico e a mensagem do evento. Devolve os erros: lista vazia, nada ficou lá.
+
+        O tópico criado a partir de uma mensagem tem o mesmo id dela. Por isso o message_id
+        basta para limpar um post que parou no meio, antes de o banco saber do tópico."""
+        mensagem = (event.get("message_id") or "").strip()
+        topico   = (event.get("thread_id") or "").strip() or mensagem
+
+        async def canal(cid):
+            return self.bot.get_channel(int(cid)) or await self.bot.fetch_channel(int(cid))
+
+        async def achar_mensagem():
+            return await (await canal(event["channel_id"])).fetch_message(int(mensagem))
+
+        erros = []
+        for nome, id_, achar in (("topico", topico, lambda: canal(topico)), ("mensagem", mensagem, achar_mensagem)):
+            if not id_:
+                continue
+            try:
+                await (await achar()).delete()
+                print(f"[scheduled_events] evento {event['id']}: {nome} {id_} apagado")
+            except discord.NotFound:
+                pass          # já não existe — o objetivo era esse mesmo
+            except Exception as e:
+                print(f"[scheduled_events] evento {event['id']}: {nome} {id_} não foi apagado: {e!r}", file=sys.stderr)
+                erros.append(e)
+        return erros
+
     async def _delete_event(self, event):
         """Apaga o tópico e a mensagem de ping, depois o evento no banco.
 
@@ -439,41 +592,33 @@ class ScheduledEventsCog(commands.Cog):
         galera continuava digitando número de slot num evento que não existia
         mais, sem receber resposta nenhuma.
 
-        A ordem importa: Discord primeiro, banco por último. Se o Discord falhar,
-        o evento continua no banco e a próxima volta tenta de novo; apagando o
-        banco antes, um tópico órfão ficaria sem ninguém pra limpar.
+        A ordem importa: Discord primeiro, banco por último. Com o Discord fora, o
+        evento continua no banco e a próxima volta tenta de novo; apagando o banco
+        antes, um tópico órfão ficaria sem ninguém pra limpar. Se o Discord recusar,
+        o evento sai do banco assim mesmo e o canal de logs conta o que ficou lá.
         """
         event_id = event["id"]
+        try:
+            # Relê depois de travar: se o post acabou de terminar, os ids só existem agora.
+            event = await database.run_db(database.get_scheduled_event, event_id) or event
+        except Exception as e:
+            print(f"[delete] evento {event_id}: {e!r}", file=sys.stderr)
+            await self._trocar_estado(event_id, "deleting", "pending_delete")
+            return
 
-        # O tópico some com as mensagens dentro dele, então a mensagem de ping só
-        # precisa de tratamento próprio quando está FORA do tópico (no canal).
-        thread_id = (event.get("thread_id") or "").strip()
-        if thread_id:
-            try:
-                thread = self.bot.get_channel(int(thread_id)) \
-                    or await self.bot.fetch_channel(int(thread_id))
-                await thread.delete()
-                print("[delete] Topico " + thread_id + " apagado (evento " + str(event_id) + ")")
-            except discord.NotFound:
-                pass          # já não existe — o objetivo era esse mesmo
-            except Exception as e:
-                print("[delete] Evento " + str(event_id) + " topico: " + repr(e), file=sys.stderr)
-
-        message_id = (event.get("message_id") or "").strip()
-        channel_id = (event.get("channel_id") or "").strip()
-        if message_id and channel_id:
-            try:
-                canal = self.bot.get_channel(int(channel_id)) \
-                    or await self.bot.fetch_channel(int(channel_id))
-                msg = await canal.fetch_message(int(message_id))
-                await msg.delete()
-                print("[delete] Ping do evento " + str(event_id) + " apagado")
-            except discord.NotFound:
-                pass
-            except Exception as e:
-                print("[delete] Evento " + str(event_id) + " ping: " + repr(e), file=sys.stderr)
-
-        await database.run_db(database.delete_scheduled_event, event_id)
+        erros = await self._apagar_do_discord(event)
+        fora  = [e for e in erros if not recusado(e)]
+        if ((fora and not self._contar_falha(event_id, fora[0]))
+                or not await database.run_db(database.delete_scheduled_event, event_id)):
+            await self._trocar_estado(event_id, "deleting", "pending_delete")
+            return
+        self._tentativas.pop(event_id, None)
+        if erros:
+            motivo = ("o bot não tem permissão para apagar" if isinstance(erros[0], discord.Forbidden)
+                      else "o Discord não deixou apagar")
+            await log_channel(config.get_home_guild(self.bot),
+                              f'⚠️ O evento **{event["title"]}** foi apagado no site, mas o tópico ou a mensagem '
+                              f'dele ficou no Discord: {motivo}. Apague à mão.')
 
     async def _reopen_event(self, event):
         """Reabre o evento e relê o tópico atrás de inscrições perdidas.
@@ -489,8 +634,9 @@ class ScheduledEventsCog(commands.Cog):
         thread_id = (event.get("thread_id") or "").strip()
 
         if not thread_id:
-            print("[reopen] Evento " + str(event_id) + " sem thread_id — abortado")
-            await database.run_db(database.set_event_status, event_id, "finished")
+            # Nunca saiu no Discord (canal sem permissão, por exemplo): reabrir é postar.
+            print("[reopen] Evento " + str(event_id) + " nunca foi postado — vai para a fila")
+            await self._trocar_estado(event_id, "reopening", "pending_post")
             return
 
         try:
@@ -499,32 +645,34 @@ class ScheduledEventsCog(commands.Cog):
                 thread = await self.bot.fetch_channel(int(thread_id))
         except Exception as e:
             # Tópico apagado ou sem acesso — devolve pro estado anterior em vez
-            # de deixar o evento preso em "reopening" pra sempre.
+            # de deixar o evento preso em "reopening" pra sempre. Queda: tenta de novo.
             print("[reopen] Evento " + str(event_id) + " topico inacessivel: " + repr(e), file=sys.stderr)
-            await database.run_db(database.set_event_status, event_id, "finished")
+            await self._trocar_estado(event_id, "reopening", "finished" if recusado(e) else "pending_reopen")
             return
 
-        slots   = parse_slots(event["slots"])
-        total   = len(slots)
         relidas = 0
 
         # Conta pelo ANTES/DEPOIS em vez de somar os assign que deram certo:
         # quem entrou, saiu e voltou no histórico gera dois assign, mas ocupa um
         # slot só — somar daria "2 inscrições recuperadas" pra uma pessoa.
         try:
+            event     = await database.run_db(database.get_scheduled_event, event_id) or event
             inscritos = await database.run_db(database.get_slot_assignments, event_id)
+            # O número digitado antes de as vagas mudarem de lugar era de outra vaga (C-02).
+            desde     = await database.run_db(database.ultima_renumeracao, event_id)
         except Exception as e:
             # Sem conseguir ler quem está inscrito, a releitura não tem base.
             # Volta pra fila: a próxima volta tenta de novo, em vez de o evento
             # ficar preso em 'reopening' até o próximo restart.
             print("[reopen] Evento " + str(event_id) + " sem ler as inscricoes: " + repr(e), file=sys.stderr)
-            await database.run_db(database.set_event_status, event_id, "pending_reopen")
+            await self._trocar_estado(event_id, "reopening", "pending_reopen")
             return
         antes, entrou = len(inscritos), quando_entraram(inscritos)
+        total = len(parse_slots(event["slots"]))
 
         try:
             # oldest_first pra reaplicar entrada/saída na ordem em que aconteceram.
-            async for msg in thread.history(limit=1000, oldest_first=True):
+            async for msg in thread.history(limit=1000, oldest_first=True, after=desde):
                 if msg.author.bot:
                     continue
                 texto = msg.content.strip()
@@ -563,7 +711,8 @@ class ScheduledEventsCog(commands.Cog):
             depois = antes
         novos  = max(0, depois - antes)
 
-        await database.run_db(database.set_event_status, event_id, "waiting")
+        if not await self._trocar_estado(event_id, "reopening", "waiting"):
+            return      # cancelaram ou apagaram no site durante a releitura
         await self._update_embed(event_id)
 
         print("[reopen] Evento " + str(event_id) + " reaberto — "
@@ -580,32 +729,23 @@ class ScheduledEventsCog(commands.Cog):
             print("[reopen] Evento " + str(event_id) + " falha ao avisar no topico: " + repr(e), file=sys.stderr)
 
     async def _post_event(self, event):
-        """
-        Posta o evento no canal e cria o tópico de inscrição.
-        Status já deve ser "posting" quando esta função é chamada.
-        Em caso de erro, reverte para "pending_post" para nova tentativa.
-        """
+        """Posta o evento no canal e cria o tópico de inscrição. O estado já é "posting".
+
+        O banco sabe da mensagem assim que ela sai, e do tópico antes das instruções. Assim,
+        o que falhar até o tópico existir é apagado antes da nova tentativa (mesmo que o bot
+        tenha caído no meio), e o que falhar depois não posta o evento de novo. Antes eram
+        duas mensagens e dois tópicos, e o ping ficava no tópico morto (V3-04)."""
+        event_id = event["id"]
         try:
-            channel = self.bot.get_channel(int(event["channel_id"]))
-            if not channel:
-                # Canal não encontrado — reverte para tentar depois
-                await database.run_db(database.set_event_status, event["id"], "pending_post")
-                print("[scheduled_events] Canal nao encontrado: " + str(event["channel_id"]))
-                return
+            # Relê depois de travar: pode ter sido editado no site desde a leitura da fila.
+            event = await database.run_db(database.get_scheduled_event, event_id) or event
+            if event.get("message_id"):
+                await self._apagar_do_discord(event)      # sobra de uma tentativa que parou no meio
+            cid     = int(event["channel_id"])
+            channel = self.bot.get_channel(cid) or await self.bot.fetch_channel(cid)
 
-            assignments = []
             await anexar_imagem(event)
-            embed = build_embed(event, assignments, self._emojis_armas())
-
-            try:
-                dt = datetime.fromisoformat(event["scheduled_time"])
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=BRT)
-                dt = dt.astimezone(BRT)
-                time_str = f"{dt:%d/%m/%Y} às {dt:%H:%M} BRT"
-            except Exception as e:
-                print(f'[hora do evento] {e!r}', file=sys.stderr)
-                time_str = str(event["scheduled_time"])
+            embed = build_embed(event, [], self._emojis_armas())
 
             # Monta o ping
             ping_type    = event.get("ping_type", "none")
@@ -622,61 +762,64 @@ class ScheduledEventsCog(commands.Cog):
 
             # Depois de MAX_PINGS_POST tentativas que chegaram a pingar e falharam
             # adiante, as próximas saem sem ping (ver o except lá embaixo).
-            if self._pings_saidos.get(event["id"], 0) >= MAX_PINGS_POST:
+            pings = self._tentativas.get(event_id, {}).get("pings", 0)
+            if pings >= MAX_PINGS_POST:
                 ping_str, ping_type = "", "none"
-
-            # Menção escrita no título vira texto: o allowed_mentions abaixo libera o
-            # TIPO de ping, e num evento com ping de cargo o <@&outro cargo> do título
-            # pingava também (SEG-17, revisão de 12/2026).
-            titulo = discord.utils.escape_mentions(event["title"])
-            content = (ping_str + " " + titulo + " -- " + time_str).strip()
 
             # Envia a mensagem no canal (único ping). O allowed_mentions libera só
             # o que quem criou o evento escolheu no ping_type — sem ele, um
             # `@everyone` escrito dentro do TÍTULO pingava o servidor inteiro,
             # mesmo com ping_type='none' e sem passar por permissão nenhuma.
-            msg = await channel.send(content=content, embed=embed,
+            msg = await channel.send(content=primeira_linha(event, ping_str), embed=embed,
                                      allowed_mentions=mencoes_do_ping(ping_type))
+            event["message_id"] = str(msg.id)
             if ping_str:
-                self._pings_saidos[event["id"]] = self._pings_saidos.get(event["id"], 0) + 1
+                self._tentativas.setdefault(event_id, {})["pings"] = pings + 1
 
-            try:
-                thread = await msg.create_thread(
-                    name=nome_do_topico(event["title"]),
-                    auto_archive_duration=1440
-                )
-            except Exception:
-                # A mensagem (com o ping) já saiu: apaga pra a nova tentativa não
-                # deixar duas no canal.
-                try:
-                    await msg.delete()
-                except Exception as e2:
-                    print("[scheduled_events] nao consegui apagar a mensagem orfa: " + repr(e2), file=sys.stderr)
-                raise
-
-            # Instrucoes no tópico. INSTRUCTIONS é constante fixa, então hoje não
-            # tem como pingar ninguém — o allowed_mentions vai junto pra regra ser
-            # a mesma em todo send de texto, e uma edição futura nesse texto não
-            # reabrir a brecha sem querer.
-            # A imagem da composição vai junto, na mesma mensagem: é onde a pessoa
-            # escolhe o número da vaga.
-            if event.get("imagem_url"):
-                img = discord.Embed(color=cores.OURO).set_image(url=event["imagem_url"])
-                await thread.send(INSTRUCTIONS, embed=img, allowed_mentions=SEM_MENCOES)
-            else:
-                await thread.send(INSTRUCTIONS, allowed_mentions=SEM_MENCOES)
-
-            # Salva IDs e atualiza status para "waiting"
-            await database.run_db(database.update_scheduled_event_thread, event["id"], str(thread.id), str(msg.id))
-            await database.run_db(database.set_event_status, event["id"], "waiting")
-            self._pings_saidos.pop(event["id"], None)
-
-            print("[scheduled_events] Evento postado: " + event["title"] + " | thread=" + str(thread.id))
-
+            if await database.run_db(database.guardar_post_do_evento, event_id, str(msg.id)) != "posting":
+                await self._apagar_do_discord(event)      # cancelaram ou apagaram no site agora mesmo
+                return
+            thread = await msg.create_thread(name=nome_do_topico(event["title"]), auto_archive_duration=1440)
+            estado = await database.run_db(database.guardar_post_do_evento, event_id, str(msg.id), str(thread.id))
         except Exception as e:
-            # Reverte para pending_post para nova tentativa no próximo ciclo
-            await database.run_db(database.set_event_status, event["id"], "pending_post")
-            print("[scheduled_events] Erro ao postar evento '" + str(event.get("title","?")) + "': " + str(e), file=sys.stderr)
+            print("[scheduled_events] Erro ao postar evento '" + str(event.get("title", "?")) + "': " + repr(e), file=sys.stderr)
+            await self._apagar_do_discord(event)
+            if not self._contar_falha(event_id, e):
+                await self._trocar_estado(event_id, "posting", "pending_post")
+                return
+            self._tentativas.pop(event_id, None)
+            if await self._trocar_estado(event_id, "posting", "finished"):
+                await self._avisar_que_nao_saiu(event, e)
+            return
+
+        self._tentativas.pop(event_id, None)
+        if estado in (None, "deleting"):
+            await self._apagar_do_discord(event)          # apagaram no site enquanto o tópico nascia
+            return
+        print("[scheduled_events] Evento postado: " + event["title"] + " | thread=" + str(thread.id))
+
+        # Instrucoes no tópico. INSTRUCTIONS é constante fixa, então hoje não
+        # tem como pingar ninguém — o allowed_mentions vai junto pra regra ser
+        # a mesma em todo send de texto, e uma edição futura nesse texto não
+        # reabrir a brecha sem querer.
+        # A imagem da composição vai junto, na mesma mensagem: é onde a pessoa
+        # escolhe o número da vaga.
+        extra = {}
+        if event.get("imagem_url"):
+            extra["embed"] = discord.Embed(color=cores.OURO).set_image(url=event["imagem_url"])
+        with sem_derrubar("instruções do evento " + str(event_id)):
+            await thread.send(INSTRUCTIONS, allowed_mentions=SEM_MENCOES, **extra)
+
+    async def _avisar_que_nao_saiu(self, event, erro):
+        """O bot desistiu de postar: conta para quem criou o evento, por DM, e no canal de logs."""
+        motivo, saida = por_que_nao_saiu(erro)
+        texto = (f'⚠️ O evento **{event["title"]}** ({hora_do_evento(event)}) não saiu no Discord: {motivo}.\n> {saida}')
+        guild = config.get_home_guild(self.bot)
+        await log_channel(guild, texto)
+        quem = discord.utils.get(guild.members, name=event.get("created_by")) if guild else None
+        if quem:
+            with sem_derrubar('evento que não saiu: DM', *DM_FECHADA):
+                await quem.send(texto, allowed_mentions=SEM_MENCOES)
 
     async def _reaplicar_saida(self, event, abs_num, autor, alvo_mencionado):
         """Uma saída do histórico, com a mesma regra do _sair_do_slot, sem responder.
@@ -744,6 +887,10 @@ class ScheduledEventsCog(commands.Cog):
                 texto = ("Você já está no slot **" + str(current) + "**. Digite **-"
                          + str(current) + "** para sair primeiro.")
             await self._responder_e_limpar(message, texto, 8)
+            return False
+        elif result == "sem_slot":
+            await self._responder_e_limpar(
+                message, VAGAS_MUDARAM.format(abs_num) + " Confira a lista e digite outro número.", 8)
             return False
         elif result == "erro":
             # falha de banco NAO pode virar "ocupado" — o jogador ficaria
@@ -959,35 +1106,43 @@ class ScheduledEventsCog(commands.Cog):
 
     async def _update_embed_agora(self, event_id):
         try:
-            event       = await database.run_db(database.get_scheduled_event, event_id)
-            assignments = await database.run_db(database.get_slot_assignments, event_id)
-            if event:
-                await anexar_imagem(event)
-            embed       = build_embed(event, assignments, self._emojis_armas())
-
-            if not event.get("message_id") or not event.get("channel_id"):
-                return
-
-            channel = self.bot.get_channel(int(event["channel_id"]))
-            if not channel:
-                return
-
-            try:
-                msg = await channel.fetch_message(int(event["message_id"]))
-            except discord.NotFound:
-                # Mensagem do painel apagada à mão no Discord (era como se limpava
-                # evento duplicado). O tópico segue vivo e as inscrições valem, mas
-                # não há mais painel pra editar. Antes: um "404 Unknown Message"
-                # anônimo a cada inscrição, sem dizer de qual evento.
-                if event_id not in self._paineis_sumidos:
-                    self._paineis_sumidos.add(event_id)
-                    print(f"[scheduled_events] evento {event_id}: a mensagem do painel "
-                          "foi apagada no Discord — inscrições continuam valendo, "
-                          "mas o painel não atualiza mais")
-                return
-            await msg.edit(embed=embed)
+            await self._desenhar_painel(event_id)
         except Exception as e:
             print(f"[scheduled_events] Erro update embed (evento {event_id}): {e}", file=sys.stderr)
+
+    async def _desenhar_painel(self, event_id):
+        """Deixa a mensagem do evento como está no banco. Só com a trava do painel na mão."""
+        event       = await database.run_db(database.get_scheduled_event, event_id)
+        assignments = await database.run_db(database.get_slot_assignments, event_id)
+        if event:
+            await anexar_imagem(event)
+        embed       = build_embed(event, assignments, self._emojis_armas())
+
+        if not event.get("message_id") or not event.get("channel_id"):
+            return
+
+        channel = self.bot.get_channel(int(event["channel_id"]))
+        if not channel:
+            return
+
+        try:
+            msg = await channel.fetch_message(int(event["message_id"]))
+        except discord.NotFound:
+            # Mensagem do painel apagada à mão no Discord (era como se limpava
+            # evento duplicado). O tópico segue vivo e as inscrições valem, mas
+            # não há mais painel pra editar. Antes: um "404 Unknown Message"
+            # anônimo a cada inscrição, sem dizer de qual evento.
+            if event_id not in self._paineis_sumidos:
+                self._paineis_sumidos.add(event_id)
+                print(f"[scheduled_events] evento {event_id}: a mensagem do painel "
+                      "foi apagada no Discord — inscrições continuam valendo, "
+                      "mas o painel não atualiza mais")
+            return
+        # O ping que saiu continua na linha; editar não avisa ninguém de novo.
+        linha = primeira_linha(event, _PING.match(msg.content).group().strip())
+        extra = {} if linha == msg.content else {
+            "content": linha, "allowed_mentions": mencoes_do_ping(event.get("ping_type"))}
+        await msg.edit(embed=embed, **extra)
 
     # ── Notificações via DM ────────────────────────────────────────────────────
     @tasks.loop(minutes=1)
@@ -1002,9 +1157,7 @@ class ScheduledEventsCog(commands.Cog):
                     continue
 
                 try:
-                    dt = datetime.fromisoformat(event["scheduled_time"])
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=BRT)
+                    dt = inicio_do_evento(event)
                 except Exception as e:
                     if event["id"] not in self._datas_ilegiveis:   # uma vez: a volta é de minuto em minuto
                         self._datas_ilegiveis.add(event["id"])
@@ -1036,6 +1189,10 @@ class ScheduledEventsCog(commands.Cog):
                 elif 0 < diff <= 16 and not event["notify_15"]:
                     if await database.run_db(database.reivindicar_aviso, event["id"], 15):
                         await self._notify_dm(event, 15, max(1, round(diff)))
+                elif -15 < diff <= 0:       # na hora do CTA, o botão da chamada (chamada.py)
+                    chamada = self.bot.get_cog("ChamadaCog")
+                    if chamada:
+                        await chamada.pedir(event)
 
         except Exception as e:
             print("[scheduled_events] Erro notification_task: " + str(e), file=sys.stderr)

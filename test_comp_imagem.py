@@ -35,9 +35,11 @@ async def run_db(fn, *args):
     if n == 'get_config':
         return CONFIG.get(args[0])
     if n == 'get_scheduled_event':
-        return dict(EVENTOS[args[0]])
+        return dict(EVENTOS[args[0]]) if args[0] in EVENTOS else None
     if n == 'get_slot_assignments':
         return []
+    if n == 'guardar_post_do_evento':
+        return 'waiting' if len(args) > 2 else 'posting'
     return None
 
 database.run_db = run_db
@@ -62,8 +64,8 @@ class Topico:
 class Msg:
     id = 88
 
-    def __init__(self, embed):
-        self.embed, self.topico = embed, Topico()
+    def __init__(self, content, embed):
+        self.content, self.embed, self.topico = content, embed, Topico()
 
     async def create_thread(self, name, **kw):
         return self.topico
@@ -77,7 +79,7 @@ class Canal:
         self.enviadas = []
 
     async def send(self, content=None, embed=None, **kw):
-        m = Msg(embed)
+        m = Msg(content, embed)
         self.enviadas.append(m)
         return m
 
@@ -88,7 +90,7 @@ class Canal:
 def cog_com(canal):
     cog = se.ScheduledEventsCog.__new__(se.ScheduledEventsCog)
     cog.bot = types.SimpleNamespace(get_channel=lambda i: canal)
-    cog._pings_saidos = {}
+    cog._tentativas, cog._estados_devidos = {}, {}
     cog._paineis_sumidos = set()
     cog._emojis_armas = lambda: {}
     return cog

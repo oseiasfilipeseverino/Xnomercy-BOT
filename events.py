@@ -89,15 +89,22 @@ def _calc_distribution(participants, net: float) -> dict:
 
 # ── Modal: Criar Evento ────────────────────────────────────────────────────────
 
+def _impedimento(user):
+    """Por que esta pessoa não pode criar evento agora, ou None."""
+    if not can_manage_events(user):
+        return SO_PUXADOR
+    if not user.voice or not user.voice.channel:
+        return '❌ Entre em uma **call de voz** antes de criar o evento!'
+    return None
+
+
 class CreateEventModal(LoggedModal, title='Criar Evento'):
     nome = discord.ui.TextInput(label='Nome do Evento', placeholder='Ex: ZvZ Cristal, HCE T8...', max_length=80)
 
     async def on_submit(self, interaction: discord.Interaction):
-        if not can_manage_events(interaction.user):
-            await interaction.response.send_message(SO_PUXADOR, ephemeral=True)
-            return
-        if not interaction.user.voice or not interaction.user.voice.channel:
-            await interaction.response.send_message('❌ Entre em uma **call de voz** antes de criar o evento!', ephemeral=True)
+        # De novo: dá para sair da call, ou perder o cargo, com o formulário aberto.
+        if motivo := _impedimento(interaction.user):
+            await interaction.response.send_message(motivo, ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
@@ -149,6 +156,9 @@ class CreateEventView(LoggedView):
 
     @discord.ui.button(label='⚔️ Criar Evento', style=discord.ButtonStyle.primary, custom_id='xnm:criar_evento')
     async def criar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if motivo := _impedimento(interaction.user):
+            await interaction.response.send_message(motivo, ephemeral=True)
+            return
         await interaction.response.send_modal(CreateEventModal())
 
 

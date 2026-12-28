@@ -214,6 +214,46 @@ for onde, usar in (('/backup_agora', lambda cog: B.BackupCog.backup_agora.callba
            f'{onde}: diz o que fazer, sem o erro técnico ({lido!r})')
     checar('network error 42' in log, f'{onde}: o erro técnico sai no log de erros ({log!r})')
 
+print('\n-- o bot estava fora às 4h (V3-17)')
+import datetime
+
+
+def ligar(horas, estado={}):
+    """Liga o bot com a última cópia feita há `horas` (None: nunca). Devolve quantas cópias saíram."""
+    guild, canal = servidor('financeiro', {'Líder', 'KOBRA'})
+    agora = datetime.datetime.now(datetime.timezone.utc)
+    guardado = {'channel_financeiro': '77'}
+    if horas is not None:
+        guardado['backup_ultimo'] = (agora - datetime.timedelta(hours=horas)).isoformat()
+
+    async def run_db(fn, *a, **kw):
+        if fn is B.gerar_backup:
+            return b'x', {'linhas': {}, 'saldo_total': 0.0, 'bytes': 9}
+        if fn is database.set_config:
+            guardado[a[0]] = a[1]
+            return None
+        return guardado.get(a[0], '')
+
+    async def pronto(): pass
+    orig = database.run_db, database.get_permission_roles, B.BackupCog._get_guild
+    database.run_db, database.get_permission_roles = run_db, lambda p: ['Líder', 'Vice Líder', 'Tesoureiro']
+    B.BackupCog._get_guild = lambda self: guild
+    permissions.invalidar()
+    cog = B.BackupCog.__new__(B.BackupCog)
+    cog.bot = types.SimpleNamespace(wait_until_ready=pronto)
+    try:
+        asyncio.run(B.BackupCog.antes_do_backup(cog))
+        ligar.de_novo = asyncio.run(B.BackupCog.antes_do_backup(cog))
+    finally:
+        database.run_db, database.get_permission_roles, B.BackupCog._get_guild = orig
+        permissions.invalidar()
+    return len(canal.enviados)
+
+
+checar(ligar(25) == 1, 'última cópia há 25 h: faz uma ao ligar, e só uma')
+checar(ligar(None) == 1, 'nunca anotou nenhuma: faz uma')
+checar(ligar(3) == 0, 'cópia de 3 h atrás: não repete a cada reinício')
+
 # BUG-E1 (revisao de dezembro): a lista fixa deixava de fora regear, advertencias
 # e a fila de registro. Toda tabela que o codigo cria tem que estar numa das listas.
 print('\n-- nenhuma tabela esquecida')
@@ -235,6 +275,10 @@ if not SITE.is_dir():
 esquecidas = sorted(no_codigo - set(B.TABELAS) - fora)
 checar(not esquecidas, f'toda tabela criada no codigo esta no backup ou na lista de fora ({esquecidas or "todas"})')
 checar(not set(B.TABELAS) & fora, 'nenhuma tabela nas duas listas')
+# V3-02 (28/12/2026): a copia levava uma tabela que nenhum codigo cria mais, e num banco
+# novo a restauracao parava nela sem gravar nada.
+mortas = sorted(set(B.TABELAS) - no_codigo) if (AQUI.parent / 'SITE XNOMERCY CLAUDE').exists() else []
+checar(not mortas, f'toda tabela da copia ainda e criada por algum codigo ({mortas or "todas"})')
 NOVAS = ('advertencias', 'advertencia_fila', 'regear_pedidos', 'regear_itens', 'regear_compra_marca', 'registro_fila')
 checar(all(t in B.TABELAS for t in NOVAS), 'regear, advertencias e a fila de registro vao no backup')
 checar('vigia' in fora, 'a vigia fica de fora (sinal de vida do bot, refeito a cada minuto)')

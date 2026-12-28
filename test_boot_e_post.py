@@ -45,6 +45,7 @@ database.run_db = run_db
 
 async def rodar_tasks():
     cog = se.ScheduledEventsCog.__new__(se.ScheduledEventsCog)
+    cog._estados_devidos = {}
     feitos = []
 
     async def post(ev): feitos.append('post')

@@ -222,60 +222,72 @@ def _sem_saldo(saldo: str, valor: int) -> str:
             'Tente um valor menor.')
 
 
-class ConfirmarTransferencia(LoggedView):
-    """A prata só sai no clique (22/12/2026); antes saía no Enter, sem volta.
+class Confirmar(LoggedView):
+    """Pergunta antes de mexer em prata (22/12/2026); antes ela saía no Enter, sem volta.
 
     A pergunta é privada: só quem usou o comando vê os botões. Quem decide é o
     banco, na hora do clique, porque o saldo pode ter mudado desde a pergunta. Se
-    o bot reiniciar antes do clique, os botões não respondem e nada é transferido."""
+    o bot reiniciar antes do clique, os botões não respondem e nada sai.
 
-    def __init__(self, comando: discord.Interaction, usuario: discord.Member, valor: int, motivo: str):
+    Quem herda diz o nome do botão, o texto da espera e o que dizer se nada sair, e
+    movimenta a prata em _fazer()."""
+    botao = espera = nada = ''
+
+    def __init__(self, comando: discord.Interaction):
         super().__init__(timeout=120)
         # A interação do COMANDO, e não a do botão: vale 15 minutos, e é por ela que
         # o anúncio público sai desde 24/11.
         self.comando = comando
-        self.usuario, self.valor, self.motivo = usuario, valor, motivo
+        self.sim.label = self.botao
         self.resolvido = False
 
     async def _mostrar(self, texto: str):
         """Troca a pergunta por este texto, sem botões. Falhar aqui não pode parar o
         resto: a prata pode já ter saído."""
         try:
-            await self.comando.edit_original_response(content=texto, view=None)
+            await self.comando.edit_original_response(content=texto, embed=None, view=None)
         except Exception as e:
-            print(f'[bank] mensagem da transferencia de {self.comando.user.id}: {e!r}', file=sys.stderr)
+            print(f'[bank] mensagem da pergunta de {self.comando.user.id}: {e!r}', file=sys.stderr)
 
     async def _primeiro_clique(self, interaction: discord.Interaction, texto: str) -> bool:
         if self.resolvido:
             await interaction.response.send_message(JA_RESOLVIDO, ephemeral=True)
             return False
         # ANTES de qualquer await: é isto que impede dois cliques juntos de
-        # transferirem duas vezes. Sem stop(): com a view parada, o segundo clique
+        # movimentarem duas vezes. Sem stop(): com a view parada, o segundo clique
         # ficaria sem resposta.
         self.resolvido = True
         try:
-            await interaction.response.edit_message(content=texto, view=None)
+            await interaction.response.edit_message(content=texto, embed=None, view=None)
         except Exception as e:
-            print(f'[bank] clique da transferencia de {self.comando.user.id}: {e!r}', file=sys.stderr)
+            print(f'[bank] clique da pergunta de {self.comando.user.id}: {e!r}', file=sys.stderr)
             await self._mostrar(texto)
         return True
 
-    @discord.ui.button(label='✅ Transferir', style=discord.ButtonStyle.success)
-    async def transferir(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if await self._primeiro_clique(interaction, '⏳ Transferindo…'):
-            await self._transferir()
+    @discord.ui.button(style=discord.ButtonStyle.success)
+    async def sim(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if await self._primeiro_clique(interaction, self.espera):
+            await self._fazer()
 
     @discord.ui.button(label='❌ Cancelar', style=discord.ButtonStyle.secondary)
     async def cancelar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._primeiro_clique(interaction, 'Transferência cancelada: nada foi transferido.')
+        await self._primeiro_clique(interaction, f'Cancelado: {self.nada}.')
 
     async def on_timeout(self):
         if not self.resolvido:
             self.resolvido = True
-            await self._mostrar('⌛ Passaram 2 minutos sem confirmação: nada foi transferido. '
-                                'Se ainda quiser transferir, use o comando de novo.')
+            await self._mostrar(f'⌛ Passaram 2 minutos sem confirmação: {self.nada}. '
+                                'Se ainda quiser, use o comando de novo.')
 
-    async def _transferir(self):
+
+class ConfirmarTransferencia(Confirmar):
+    botao, espera, nada = '✅ Transferir', '⏳ Transferindo…', 'nada foi transferido'
+
+    def __init__(self, comando: discord.Interaction, usuario: discord.Member, valor: int, motivo: str):
+        super().__init__(comando)
+        self.usuario, self.valor, self.motivo = usuario, valor, motivo
+
+    async def _fazer(self):
         remetente, usuario = self.comando.user, self.usuario
         valor, motivo = self.valor, self.motivo
         try:
@@ -324,6 +336,122 @@ class ConfirmarTransferencia(LoggedView):
                 color=cores.OURO
             )
             await usuario.send(embed=dm)
+
+
+class ConfirmarPagamento(Confirmar):
+    """/pagar_saldo e /zerar_saldo (28/12/2026): tira de cada um o valor que a pergunta mostrou.
+
+    No /zerar_saldo também: a prata que entrou entre a pergunta e o clique fica na conta,
+    porque essa ninguém pagou."""
+    espera, nada = '⏳ Pagando…', 'ninguém foi pago'
+
+    def __init__(self, comando, contas, zerar, motivo, sem_saldo, nao_achados):
+        self.botao = '✅ Zerar' if zerar else '✅ Pagar'
+        super().__init__(comando)
+        self.contas, self.zerar, self.motivo = contas, zerar, motivo
+        self.sem_saldo, self.nao_achados = list(sem_saldo), nao_achados
+
+    async def _fazer(self):
+        lider, comando = self.comando.user.display_name, '/zerar_saldo' if self.zerar else '/pagar_saldo'
+        extrato = ('withdrawal' if self.zerar else 'payment', self.motivo, lider)
+        pagos, falharam = [], []
+        for m, valor in self.contas:
+            # O débito confere o saldo na mesma query: ler o saldo e só depois debitar deixava
+            # dois Líderes pagarem a mesma pessoa ao mesmo tempo, e o saldo ficava NEGATIVO.
+            try:
+                novo = await database.run_db(database.debit_player_balance, str(m.id), m.display_name, valor, extrato)
+            except Exception as e:
+                print(f'[{comando}] {m.id}: {e!r}', file=sys.stderr)
+                falharam.append(m)
+                continue
+            if novo is None:
+                self.sem_saldo.append(f'{m.display_name} (o saldo mudou depois da pergunta)')
+            else:
+                pagos.append((m, valor, novo))
+
+        fora = self.sem_saldo + [f'{m.display_name} (falha no banco)' for m in falharam]
+        if not pagos:
+            await self._mostrar(cortar('❌ Ninguém foi pago. Confira os saldos antes de usar o comando de novo:\n'
+                                       + '\n'.join(fora), 1900))
+            return
+        await self._mostrar(f'✅ Saiu do saldo de {len(pagos)} player(s): **{fmt(sum(v for _, v, _ in pagos))}**. '
+                            'O resumo está no canal' + (', com quem ficou de fora.' if fora or self.nao_achados else '.'))
+
+        embed = discord.Embed(title='✅ Saldo Zerado' if self.zerar else '✅ Pagamento Realizado!', color=cores.VERDE)
+        if len(pagos) == 1:
+            m, valor, novo = pagos[0]
+            embed.set_author(name=m.display_name, icon_url=m.display_avatar.url if m.display_avatar else None)
+            embed.add_field(name='💸 Pago',        value=fmt(valor), inline=True)
+            embed.add_field(name='💎 Saldo Atual', value=fmt(novo),  inline=True)
+        else:
+            # cortar(): a lista cresce com o número de players, e acima do limite o Discord
+            # recusa a mensagem INTEIRA — com a prata já movimentada (add_lista, idem).
+            embed.description = cortar('\n'.join(
+                f'**{m.display_name}** — {fmt(valor)} (saldo atual: {fmt(novo)})' for m, valor, novo in pagos), LIM_DESCRICAO)
+        embed.add_field(name='📝 Motivo', value=self.motivo, inline=False)
+        if self.nao_achados:
+            add_lista(embed, NAO_ACHADOS, self.nao_achados)
+        if self.sem_saldo:
+            add_lista(embed, '⚠️ Saldo insuficiente (pulado)', self.sem_saldo)
+        _listar_falhas(embed, falharam)
+        embed.set_footer(text=f'Por {lider}')
+        await enviar_embed(self.comando.followup, embed, rotulo=comando)
+
+        quem = ', '.join(f'{m.display_name} ({fmt(valor)})' for m, valor, _ in pagos)
+        await _log(self.comando.guild,
+                   f'💸 **{lider}** zerou o saldo de **{quem}**' if self.zerar else
+                   f'✅ **{lider}** pagou **{quem}**. Motivo: {self.motivo}')
+        for m, valor, novo in pagos:
+            with sem_derrubar(f'{comando}: DM', *DM_FECHADA):
+                await m.send(embed=discord.Embed(
+                    title='✅ Você foi pago!',
+                    description=f'**{fmt(valor)}** pagos e removidos do seu saldo.\nMotivo: {self.motivo}\n'
+                                f'Saldo atual: **{fmt(novo)}**',
+                    color=cores.VERDE))
+
+
+async def _perguntar(interaction, usuarios, valor=None, motivo='Saldo zerado — pagamento efetuado'):
+    """A pergunta do /pagar_saldo (o mesmo `valor` para cada um) e do /zerar_saldo (sem
+    `valor`: sai o saldo todo de cada um). A prata só sai no clique."""
+    members, nao_achados = await database.run_db(_resolve_members, interaction.guild, usuarios)
+    if not members:
+        await interaction.response.send_message(
+            '❌ Nenhum player válido encontrado. Mencione (@player) ou cole o ID de quem está sendo pago.',
+            ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        saldos = [(m, await database.run_db(database.get_player_balance, str(m.id))) for m in members]
+    except Exception as e:
+        print(f'[bank] saldos antes de pagar: {e!r}', file=sys.stderr)
+        await interaction.followup.send('❌ Não consegui ler os saldos agora. Nada foi alterado: tente de novo em '
+                                        'alguns minutos.', ephemeral=True)
+        return
+
+    zerar = valor is None
+    contas = [(m, saldo if zerar else valor) for m, saldo in saldos if saldo > 0 and (zerar or saldo >= valor)]
+    na_conta = {m.id for m, _ in contas}
+    sem_saldo = [f'{m.display_name} (tem só {fmt(saldo)})' for m, saldo in saldos if m.id not in na_conta]
+    if not contas:
+        await interaction.followup.send(cortar(
+            ('ℹ️ Ninguém da lista tem saldo, então não há nada para zerar:\n' if zerar else
+             '❌ Saldo insuficiente pra todo mundo listado. Ninguém foi pago; confira o valor e tente de novo:\n')
+            + '\n'.join(sem_saldo), 1900), ephemeral=True)
+        return
+
+    antes = {m.id: saldo for m, saldo in saldos}
+    embed = discord.Embed(title='💸 Zerar o saldo?' if zerar else '💸 Pagar?', color=cores.OURO, description=cortar(
+        '\n'.join(f'**{m.display_name}** — **{fmt(v)}**' + ('' if zerar else f' (fica com {fmt(antes[m.id] - v)})')
+                  for m, v in contas), LIM_DESCRICAO))
+    embed.add_field(name=f'Total de {len(contas)} player(s)', value=fmt(sum(v for _, v in contas)), inline=True)
+    embed.add_field(name='📝 Motivo', value=motivo, inline=True)
+    if sem_saldo:
+        add_lista(embed, '⚠️ Sem saldo (fica de fora)', sem_saldo)
+    if nao_achados:
+        add_lista(embed, NAO_ACHADOS, nao_achados)
+    embed.set_footer(text='Sai do saldo na hora. Confira os nomes e os valores.')
+    await interaction.followup.send(
+        embed=embed, view=ConfirmarPagamento(interaction, contas, zerar, motivo, sem_saldo, nao_achados), ephemeral=True)
 
 
 class BankCog(commands.Cog):
@@ -735,96 +863,8 @@ class BankCog(commands.Cog):
         # um motivo longo faz o embed ser recusado DEPOIS do débito.
         motivo = (motivo or '').strip()[:150] or 'Pagamento manual'
         valor = await _ler_valor(interaction, valor)
-        if valor is None:
-            return
-
-        members, invalid = await database.run_db(_resolve_members, interaction.guild, usuarios)
-        if not members:
-            await interaction.response.send_message(
-                '❌ Nenhum player válido encontrado. Mencione (@player) ou cole o ID de quem está sendo pago.',
-                ephemeral=True)
-            return
-
-        results, insufficient = [], []
-        # Defer ANTES do loop que mexe em prata. O Discord exige a 1a resposta em
-        # 3s e estes comandos so respondiam depois de percorrer todos os membros:
-        # com o Postgres um pouco lento, o token expirava COM A PRATA JA MOVIMENTADA,
-        # o lider via 'a aplicacao nao respondeu' e rodava de novo — pagando 2x.
-        # Deferir da 15 minutos no lugar de 3 segundos. As validacoes acima ficam
-        # antes de proposito: continuam usando response.send_message efemero.
-        await interaction.response.defer()
-
-        falharam = []
-        for m in members:
-            # Débito atômico (checa saldo e debita na mesma query) — ler o saldo e
-            # só depois debitar deixava dois Líderes pagarem a mesma pessoa ao
-            # mesmo tempo e o saldo ficar NEGATIVO.
-            try:
-                novo = await database.run_db(database.debit_player_balance, str(m.id), m.display_name, valor,
-                                             ('payment', motivo, interaction.user.display_name))
-            except Exception as e:
-                print(f'[pagar_saldo] {m.id}: {e!r}', file=sys.stderr)
-                falharam.append(m)
-                continue
-            if novo is None:
-                try:
-                    saldo = await database.run_db(fmt_saldo, str(m.id))
-                except Exception as e:
-                    print(f'[pagar_saldo] saldo de {m.id}: {e!r}', file=sys.stderr)
-                    saldo = '?'
-                insufficient.append(f'{m.display_name} (tem só {saldo})')
-                continue
-            results.append((m, novo))
-
-        if not results and falharam:
-            await _avisar_lote_falhou(interaction, falharam, 'Ninguém foi pago')
-            return
-        if not results:
-            await so_para_quem_pediu(
-                interaction, '❌ Saldo insuficiente pra todo mundo listado. Ninguém foi pago; confira o '
-                             'valor e tente de novo:\n' + '\n'.join(insufficient))
-            return
-
-        if len(results) == 1:
-            m, novo = results[0]
-            embed = discord.Embed(title='✅ Pagamento Realizado!', color=cores.VERDE)
-            embed.set_author(name=m.display_name, icon_url=m.display_avatar.url if m.display_avatar else None)
-            embed.add_field(name='💸 Pago',        value=fmt(valor), inline=True)
-            embed.add_field(name='💎 Saldo Atual', value=fmt(novo),  inline=True)
-        else:
-            embed = discord.Embed(title=f'✅ Pagamento Realizado ({len(results)} players)!', color=cores.VERDE)
-            # cortar(): a descricao tambem cresce com o numero de jogadores e
-            # estoura em 4096 pelo mesmo caminho dos campos acima.
-            embed.description = cortar('\n'.join(
-                f'**{m.display_name}** — {fmt(valor)} (saldo atual: {fmt(novo)})'
-                for m, novo in results), LIM_DESCRICAO)
-        # Lista de tamanho variavel num campo so estoura os 1024 do Discord, que
-        # recusa a mensagem INTEIRA com 400. E aqui a prata JA foi movimentada no
-        # laco acima — o lider veria erro, rodaria de novo, e pagaria duas vezes.
-        # E' o mesmo defeito do `motivo` longo, ja corrigido cortando na entrada;
-        # estes campos ficaram de fora daquela passada.
-        embed.add_field(name='📝 Motivo', value=motivo, inline=False)
-        if invalid:
-            add_lista(embed, NAO_ACHADOS, invalid)
-        if insufficient:
-            # O mais provavel dos tres: numa CTA de 30 pessoas cada linha e'
-            # "Fulano (tem so 12.500)" — uns 25 nomes ja estouram o campo.
-            add_lista(embed, '⚠️ Saldo insuficiente (pulado)', insufficient)
-        _listar_falhas(embed, falharam)
-        embed.set_footer(text=f'Por {interaction.user.display_name}')
-        await enviar_embed(interaction.followup, embed, rotulo='pagar_saldo')
-
-        nomes = ', '.join(m.display_name for m, _ in results)
-        await _log(interaction.guild,
-            f'✅ **{interaction.user.display_name}** pagou **{fmt(valor)}** para **{nomes}**. Motivo: {motivo}')
-        for m, novo in results:
-            with sem_derrubar('pagar_saldo: DM', *DM_FECHADA):
-                dm = discord.Embed(
-                    title='✅ Você foi pago!',
-                    description=f'**{fmt(valor)}** pagos e removidos do seu saldo.\nMotivo: {motivo}\nSaldo atual: **{fmt(novo)}**',
-                    color=cores.VERDE
-                )
-                await m.send(embed=dm)
+        if valor is not None:
+            await _perguntar(interaction, usuarios, valor, motivo)
 
     # ── /zerar_saldo ───────────────────────────────────────────────────────────
     @app_commands.command(name='zerar_saldo', description='[LÍDER] Zera o saldo de um ou mais players após pagamento.')
@@ -833,75 +873,7 @@ class BankCog(commands.Cog):
         if not is_financial(interaction.user):
             await interaction.response.send_message(SO_LIDERANCA, ephemeral=True)
             return
-
-        members, invalid = await database.run_db(_resolve_members, interaction.guild, usuarios)
-        if not members:
-            await interaction.response.send_message(
-                '❌ Nenhum player válido encontrado. Mencione (@player) ou cole o ID de quem vai ter o saldo zerado.',
-                ephemeral=True)
-            return
-
-        results = []
-        # Defer ANTES do loop que mexe em prata. O Discord exige a 1a resposta em
-        # 3s e estes comandos so respondiam depois de percorrer todos os membros:
-        # com o Postgres um pouco lento, o token expirava COM A PRATA JA MOVIMENTADA,
-        # o lider via 'a aplicacao nao respondeu' e rodava de novo — pagando 2x.
-        # Deferir da 15 minutos no lugar de 3 segundos. As validacoes acima ficam
-        # antes de proposito: continuam usando response.send_message efemero.
-        await interaction.response.defer()
-
-        falharam = []
-        for m in members:
-            # Zera e devolve o saldo antigo na mesma query — ler e só depois zerar
-            # deixava dois admins zerando junto registrarem DUAS transações do
-            # mesmo valor, inflando o débito no extrato de auditoria.
-            try:
-                old = await database.run_db(database.zero_player_balance, str(m.id), m.display_name,
-                                            ('withdrawal', 'Saldo zerado — pagamento efetuado',
-                                             interaction.user.display_name))
-            except Exception as e:
-                print(f'[zerar_saldo] {m.id}: {e!r}', file=sys.stderr)
-                falharam.append(m)
-                continue
-            results.append((m, old))
-        if not results:
-            await _avisar_lote_falhou(interaction, falharam, 'Nenhum saldo foi zerado')
-            return
-
-        if len(results) == 1:
-            m, old = results[0]
-            embed = discord.Embed(
-                title='✅ Saldo Zerado',
-                description=f'Saldo de **{m.display_name}** zerado.\nValor pago: **{fmt(old)}**',
-                color=cores.VERDE
-            )
-        else:
-            embed = discord.Embed(title=f'✅ Saldo Zerado ({len(results)} players)', color=cores.VERDE)
-            embed.description = cortar(
-                '\n'.join(f'**{m.display_name}** — {fmt(old)}' for m, old in results),
-                LIM_DESCRICAO)
-        # Lista de tamanho variavel num campo so estoura os 1024 do Discord, que
-        # recusa a mensagem INTEIRA com 400. E aqui a prata JA foi movimentada no
-        # laco acima — o lider veria erro, rodaria de novo, e pagaria duas vezes.
-        # E' o mesmo defeito do `motivo` longo, ja corrigido cortando na entrada;
-        # estes campos ficaram de fora daquela passada.
-        if invalid:
-            add_lista(embed, NAO_ACHADOS, invalid)
-        _listar_falhas(embed, falharam)
-        embed.set_footer(text=f'Por {interaction.user.display_name}')
-        await enviar_embed(interaction.followup, embed, rotulo='zerar_saldo')
-
-        nomes = ', '.join(f'{m.display_name} ({fmt(old)})' for m, old in results)
-        await _log(interaction.guild,
-            f'💸 **{interaction.user.display_name}** zerou o saldo de **{nomes}**')
-        for m, old in results:
-            with sem_derrubar('zerar_saldo: DM', *DM_FECHADA):
-                dm = discord.Embed(
-                    title='💰 Seu saldo foi zerado!',
-                    description=f'**{fmt(old)}** registrados como pagos.\nSaldo atual: **0 prata**.',
-                    color=cores.OURO
-                )
-                await m.send(embed=dm)
+        await _perguntar(interaction, usuarios)
 
     # ── /configurar_taxa ───────────────────────────────────────────────────────
     @app_commands.command(name='configurar_taxa', description='[LÍDER] Configura as taxas de loot.')

@@ -77,7 +77,8 @@ def rodar(na_guild, sairam, oficial, ciclos=1, segundas=()):
 
     async def run_db(fn, *a, **kw):
         return {'purge_strike_add': somar, 'purge_strike_clear': lambda did: faltas.pop(did, None),
-                'vincular_quem_falta': lambda *x: 0, 'get_config': lambda *x: None}[fn.__name__](*a)
+                'vincular_quem_falta': lambda *x: 0, 'personagens_vinculados': dict,
+                'get_config': lambda *x: None}[fn.__name__](*a)
 
     async def alertar(guild, titulo, texto):
         avisos.append(texto)
@@ -134,7 +135,7 @@ checar(r == [] and faltas == {'1025': 2},
 # Já na 1ª falta: quem some só de uma das duas buscas não sumiu. Sem isso, o purge novo
 # podia rebaixar um ciclo antes do antigo (visto comparando os dois em 12 mil sequências).
 r, _, faltas, _ = rodar(MUITOS, SAEM[:2], oficial=24, ciclos=2, segundas=[MUITOS + SAEM[:1]])
-checar(r == ['[AMG] Saiu01'] and faltas == {'1024': 1, '1025': 2},
+checar(r == ['[AMG] Saiu01'] and faltas == {'1024': 1},          # quem cai tem a conta zerada (V3-14)
        f'a falta só conta para quem sumiu das duas buscas ({r}, {faltas})')
 
 print('\n-- o caso real de 06/10')

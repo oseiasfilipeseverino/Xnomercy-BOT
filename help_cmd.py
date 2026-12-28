@@ -21,9 +21,6 @@ COMMAND_GROUPS = [
     ('Todos os membros', None, [
         ('/ajuda', 'Mostra esta lista de comandos'),
         ('/preco', 'Preço de um item no mercado, por cidade'),
-        ('/alerta_preco', 'Avisa por DM quando o preço bater um valor'),
-        ('/meus_alertas', 'Lista seus alertas de preço ativos'),
-        ('/remover_alerta', 'Remove um alerta seu'),
         ('/meu-saldo', 'Seu saldo e sua posição no ranking da guild'),
         ('/extrato', 'Seu histórico de créditos e débitos na guild'),
         ('/transferir_saldo', 'Transfere prata do SEU saldo para outro player'),
@@ -40,6 +37,7 @@ COMMAND_GROUPS = [
     ]),
     ('Puxadores de evento', 'events', [
         ('/adicionar_no_ping', 'No tópico de um evento: coloca uma pessoa num slot livre'),
+        ('/chamada', 'No tópico de um CTA: anota quem está na sua call, para a liderança conferir as faltas'),
         ('/simular_evento', 'Simula a divisão do loot (sem depositar)'),
         ('/depositar_evento', 'Envia o loot para aprovação'),
         ('/atualizar_participacao', 'Define a % de participação de um player'),
@@ -71,8 +69,8 @@ COMMAND_GROUPS = [
         ('/configurar_ticket', 'Edita a mensagem de um tipo de ticket'),
         ('/configurar_boas_vindas', 'Edita a mensagem de boas-vindas'),
         ('/testar_boas_vindas', 'Testa a DM de boas-vindas'),
-        ('/configurar_despedida', 'Edita a mensagem de despedida'),
-        ('/testar_despedida', 'Testa a DM de despedida'),
+        ('/configurar_despedida', 'Edita o aviso que sai no canal de saídas'),
+        ('/testar_despedida', 'Mostra como fica o aviso de saída'),
         ('/configurar_canal', 'Aponta uma função do bot para um canal'),
         ('/configurar_cargo_entrada', 'Cargo que todo mundo recebe ao entrar no servidor'),
         ('/arquivar', 'Apaga os canais dos tickets já fechados'),

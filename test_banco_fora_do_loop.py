@@ -5,8 +5,8 @@ INTEIRO — todo mundo, todo comando — até o Postgres responder. database.run
 existe pra isso, e o commit 0c3ae26 tinha tirado o banco do loop "no bot
 inteiro". Em 24/09 a varredura abaixo achou 11 chamadas que tinham sobrado ou
 voltado, a pior no autocomplete do /preco: uma consulta ao banco A CADA TECLA,
-parando o bot a cada letra digitada. As outras: /preco, /alerta_preco,
-/meus_alertas, /remover_alerta, abrir/reabrir ticket, DM de transferência e
+parando o bot a cada letra digitada. As outras: /preco,
+abrir/reabrir ticket, DM de transferência e
 _resolve_members (bônus, pagar, zerar, extrato_membro).
 
 A varredura pega dois jeitos de tocar o banco dentro de `async def`:

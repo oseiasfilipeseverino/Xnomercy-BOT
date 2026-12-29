@@ -59,7 +59,7 @@ FULL_PUSH = ['MAÇA (CALLER)', 'MARTELO 1H', 'MONARCA', 'CAJADO DO EQUILÍBRIO',
 sem = [v for v in FULL_PUSH if E.com_emoji(v, todos) == v]
 checar(not sem, f'nenhuma vaga sem emoji ({sem})')
 for vaga, arma in (('MONARCA', 'Monarca'), ('CAJADO DO EQUILÍBRIO', 'Equilibrio'), ('NATUREZA 1H REAL', 'Natureza'),
-                   ('BASTIÃO CARRINHO', 'Bastiao'), ('URSINAS', 'PatasDeUrso'), ('MAÇA (CALLER)', 'Maca'), ('MARTELO 1H', 'Martelo')):
+                   ('BASTIÃO CARRINHO', 'Bastiao'), ('URSINAS', 'Ursinas'), ('PATAS / MORTÍFICO', 'PatasDeUrso'), ('MAÇA (CALLER)', 'Maca'), ('MARTELO 1H', 'Martelo')):
     checar(E.com_emoji(vaga, todos) == todos[arma] + ' ' + vaga, f'{vaga} -> {E.com_emoji(vaga, todos)}')
 checar(E.com_emoji('GALATINAS / PRESA DEMONÍACA', todos) == todos['Galatinas'] + todos['PresaDemoniaca']
        + ' GALATINAS / PRESA DEMONÍACA', 'vaga com as duas: dois emojis')

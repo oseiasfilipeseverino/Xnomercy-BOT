@@ -28,7 +28,9 @@ ARMAS = {
     'Danacao': ('danacao',),   # Cajado da Danação do Ancião
     'Adagas': ('adagas',),   # Par de Adagas do Ancião
     'Bilaminado': ('bilaminado', 'skip'),   # Cajado Bilaminado do Ancião
-    'PatasDeUrso': ('patas', 'patasdeurso', 'ursinas', 'ursine'),   # Patas de Urso do Ancião
+    'PatasDeUrso': ('patas', 'patasdeurso'),   # Patas de Urso do Ancião (T8_2H_DUALAXE_KEEPER)
+    # Ursinas são outra arma (27/12/2026): antes caíam no emoji das Patas de Urso.
+    'Ursinas': ('ursinas', 'ursine', 'luvasursinas'),   # Luvas Ursinas do Ancião (T8_2H_KNUCKLES_KEEPER)
     'Jurador': ('jurador',),   # Jurador do Ancião
     'Galatinas': ('galatinas', 'pardegalatinas'),   # Par de Galatinas do Ancião
     'EspadasDuplas': ('espadas', 'espadasduplas'),   # Espadas Duplas do Ancião
